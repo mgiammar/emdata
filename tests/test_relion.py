@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -10,14 +8,13 @@ import pandas as pd
 import pytest
 import starfile
 
+from conftest import Download
 from emdata import ColumnGroup, EMFile, MicrographRef, ParticleSet, StackShape
 from emdata.conventions import ImageConvention
 from emdata.conventions import vocabulary as v
 from emdata.converters import relion
 from emdata.errors import SchemaError
 from emdata.validate import validate
-
-DOWNLOADS = Path(__file__).parent / ".downloads"
 
 # A RELION 5.0 Refine3D-style particle file from cryoDRGN's test data (GPL-3.0),
 # downloaded at test time and not committed. Pinned to a commit and checksum.
@@ -49,30 +46,13 @@ EM_TESTDATA_SHA256 = {
 MICROGRAPH = "MotionCorr/job002/Movies/20170629_00049_frameImage.mrc"
 
 
-def download(url: str, name: str, sha256: str) -> Path:
-    """Download once into tests/.downloads; skip the test when offline."""
-    target = DOWNLOADS / name
-    if not target.exists():
-        try:
-            with urllib.request.urlopen(url, timeout=30) as response:
-                data = response.read()
-        except OSError as error:
-            pytest.skip(f"cannot download {url}: {error}")
-        DOWNLOADS.mkdir(exist_ok=True)
-        target.write_bytes(data)
-    if hashlib.sha256(target.read_bytes()).hexdigest() != sha256:
-        target.unlink()
-        pytest.fail(f"{url} does not match its checksum")
-    return target
-
-
 @pytest.fixture(scope="session")
-def relion5() -> Path:
+def relion5(download: Download) -> Path:
     return download(RELION5_URL, "relion5.star", RELION5_SHA256)
 
 
 @pytest.fixture(scope="session")
-def em_testdata() -> dict[str, Path]:
+def em_testdata(download: Download) -> dict[str, Path]:
     return {
         name: download(EM_TESTDATA + name, name, sha256)
         for name, sha256 in EM_TESTDATA_SHA256.items()

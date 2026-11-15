@@ -8,7 +8,7 @@ from typing import Any, Final, TypeVar
 import numpy as np
 import numpy.typing as npt
 
-from emdata.conventions import Convention
+from emdata.conventions import Convention, PositionConvention
 from emdata.conventions.vocabulary import IndexBase
 from emdata.errors import ConventionError
 
@@ -19,6 +19,8 @@ Columns = Mapping[str, npt.ArrayLike]
 
 # The column each index_base descriptor applies to.
 _INDEX_COLUMNS: Final = {"split": "half_set", "class": "label", "image": "index"}
+# Fields that only qualify a non-canonical value; reset once it is converted.
+_QUALIFIERS: Final = {("position", "anchor"): "anchor_box_size"}
 
 
 def to_canonical(columns: Columns, convention: C) -> tuple[dict[str, Any], C]:
@@ -36,7 +38,7 @@ def to_canonical(columns: Columns, convention: C) -> tuple[dict[str, Any], C]:
     -------
     tuple
         The converted columns and the canonical convention (``convention`` with
-        every canonical field reset).
+        every canonical field reset, and fields qualifying a converted one cleared).
 
     Raises
     ------
@@ -44,7 +46,12 @@ def to_canonical(columns: Columns, convention: C) -> tuple[dict[str, Any], C]:
         If a deviating descriptor has no conversion.
     """
     out = _convert(columns, convention, to_canonical=True)
-    return out, convention.model_copy(update=convention.canonical_values())
+    update = convention.canonical_values()
+    for field in convention.deviations():
+        qualifier = _QUALIFIERS.get((convention.convention, field))
+        if qualifier is not None:
+            update[qualifier] = None
+    return out, type(convention).model_validate({**convention.model_dump(), **update})
 
 
 def from_canonical(columns: Columns, convention: Convention) -> dict[str, Any]:
@@ -63,6 +70,14 @@ def _convert(
             for axis in ("x", "y"):
                 if axis in out:
                     out[axis] = -np.asarray(out[axis])
+        elif (group, field) == ("position", "anchor"):
+            # A corner anchor marks pixel 0 of a box; its center is pixel N // 2.
+            assert isinstance(convention, PositionConvention)
+            assert convention.anchor_box_size is not None
+            for axis, size in zip(("y", "x"), convention.anchor_box_size, strict=True):
+                if axis in out:
+                    offset = size // 2 if to_canonical else -(size // 2)
+                    out[axis] = np.asarray(out[axis]) + offset
         elif field == "index_base" and group in _INDEX_COLUMNS:
             assert isinstance(value, IndexBase)
             assert isinstance(canonical, IndexBase)

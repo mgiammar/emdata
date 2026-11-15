@@ -24,10 +24,15 @@ pandas = ["pandas>=2.1"]
 relion = [
     "starfile>=0.5.13",
 ]
+leopard-em = [
+    "mrcfile>=1.5",
+    "pandas>=2.1",
+]
 
 [dependency-groups]
 dev = [
     "anndata>=0.12.19",
+    "mrcfile>=1.5.4",
     "mypy>=1.13",
     "pandas-stubs>=3.1.0.261029",
     "pytest>=8.3",
@@ -45,7 +50,11 @@ build-backend = "uv_build"
 testpaths = ["tests"]
 addopts = ["--strict-markers", "--strict-config", "-ra"]
 xfail_strict = true
-filterwarnings = ["error"]
+filterwarnings = [
+    "error",
+    # mrcfile 1.5.4's header recarrays set ndarray.dtype, deprecated in NumPy 2.5.
+    "ignore:Setting the dtype on a NumPy array:DeprecationWarning:numpy._core.records",
+]
 
 [tool.ruff]
 line-length = 88
@@ -78,7 +87,7 @@ plugins = ["pydantic.mypy"]
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["h5py", "h5py.*", "starfile", "starfile.*"]
+module = ["h5py", "h5py.*", "starfile", "starfile.*", "mrcfile", "mrcfile.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]

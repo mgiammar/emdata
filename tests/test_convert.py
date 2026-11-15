@@ -47,6 +47,20 @@ def test_canonical_is_unchanged() -> None:
     assert convention == ShiftConvention()
 
 
+def test_template_corner_anchor() -> None:
+    # Leopard-EM: a 64 x 63 template whose top-left corner is at (y, x) = (10, 20).
+    corner = PositionConvention(
+        anchor=v.Anchor.TEMPLATE_CORNER, anchor_box_size=(64, 63)
+    )
+    columns, convention = to_canonical({"x": [20.0], "y": [10.0]}, corner)
+    np.testing.assert_array_equal(columns["y"], [42.0])
+    np.testing.assert_array_equal(columns["x"], [51.0])
+    assert convention == PositionConvention()  # anchor_box_size cleared
+    back = from_canonical(columns, corner)
+    np.testing.assert_array_equal(back["x"], [20.0])
+    np.testing.assert_array_equal(back["y"], [10.0])
+
+
 def test_unsupported_descriptor() -> None:
     fractional = PositionConvention(units=v.PositionUnits.FRACTION)
     with pytest.raises(ConventionError, match="no conversion for position descriptor"):
