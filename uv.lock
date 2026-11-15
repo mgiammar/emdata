@@ -310,6 +310,7 @@ version = "0.1.0.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "h5py" },
+    { name = "mrcfile" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pydantic" },
@@ -319,7 +320,6 @@ dependencies = [
 
 [package.optional-dependencies]
 leopard-em = [
-    { name = "mrcfile" },
     { name = "pandas", version = "2.3.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "pandas", version = "3.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
@@ -335,7 +335,6 @@ relion = [
 dev = [
     { name = "anndata", version = "0.12.19", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "anndata", version = "0.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "mrcfile" },
     { name = "mypy" },
     { name = "pandas-stubs" },
     { name = "pytest" },
@@ -349,7 +348,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "h5py", specifier = ">=3.10" },
-    { name = "mrcfile", marker = "extra == 'leopard-em'", specifier = ">=1.5" },
+    { name = "mrcfile", specifier = ">=1.5" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "pandas", marker = "extra == 'leopard-em'", specifier = ">=2.1" },
     { name = "pandas", marker = "extra == 'pandas'", specifier = ">=2.1" },
@@ -362,7 +361,6 @@ provides-extras = ["pandas", "relion", "leopard-em"]
 [package.metadata.requires-dev]
 dev = [
     { name = "anndata", specifier = ">=0.12.19" },
-    { name = "mrcfile", specifier = ">=1.5.4" },
     { name = "mypy", specifier = ">=1.13" },
     { name = "pandas-stubs", specifier = ">=3.1.0.261029" },
     { name = "pytest", specifier = ">=8.3" },

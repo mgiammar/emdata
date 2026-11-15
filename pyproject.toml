@@ -14,6 +14,7 @@ classifiers = [
 ]
 dependencies = [
     "h5py>=3.10",
+    "mrcfile>=1.5",
     "numpy>=1.26",
     "pydantic>=2.7",
     "scipy>=1.17",
@@ -25,14 +26,12 @@ relion = [
     "starfile>=0.5.13",
 ]
 leopard-em = [
-    "mrcfile>=1.5",
     "pandas>=2.1",
 ]
 
 [dependency-groups]
 dev = [
     "anndata>=0.12.19",
-    "mrcfile>=1.5.4",
     "mypy>=1.13",
     "pandas-stubs>=3.1.0.261029",
     "pytest>=8.3",

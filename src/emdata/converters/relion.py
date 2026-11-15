@@ -62,6 +62,7 @@ from emdata.conventions.vocabulary import (
 )
 from emdata.convert import from_canonical, to_canonical
 from emdata.errors import SchemaError
+from emdata.images import write_stacks
 from emdata.io import Categorical, atomic_path
 from emdata.micrographs import MicrographRef
 from emdata.particles import ParticleSet
@@ -251,9 +252,30 @@ def read_coordinates(
     )
 
 
-def write(particles: ParticleSet, path: str | os.PathLike[str]) -> None:
-    """Write a RELION 5 particle STAR file atomically."""
+def write(
+    particles: ParticleSet,
+    path: str | os.PathLike[str],
+    *,
+    stacks: str | os.PathLike[str] | None = None,
+) -> None:
+    """Write a RELION 5 particle STAR file atomically.
+
+    Parameters
+    ----------
+    particles
+        The particle set; needs ``optics``.
+    path
+        The STAR file.
+    stacks
+        Directory to write embedded images to as MRC stacks, one per micrograph
+        (see :func:`emdata.images.write_stacks`). Needed for embedded images, which
+        RELION cannot read.
+    """
     particles.require("optics")
+
+    if stacks is not None:
+        particles = write_stacks(particles, stacks)
+
     columns = _particle_columns(particles)
 
     groups = particles.optics["group"]
@@ -436,9 +458,11 @@ def _particle_columns(particles: ParticleSet) -> dict[str, Any]:
     if particles.has("image"):
         image = particles.image
 
-        # NOTE: could support automatic export of embedded images to .mrcs stacks...
         if "path" not in image:
-            raise SchemaError("RELION needs image stacks on disk, not embedded images")
+            raise SchemaError(
+                "RELION needs image stacks on disk; pass stacks= to write the "
+                "embedded images"
+            )
 
         assert isinstance(image.convention, ImageConvention)
 

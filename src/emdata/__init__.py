@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from emdata.columns import Column, ColumnGroup
 from emdata.file import EMFile, write_file
+from emdata.images import extract, write_stacks
 from emdata.io import Categorical
 from emdata.maps import Field, FieldMeta, FieldRole, FieldSet, Grid, MicrographMaps
 from emdata.micrographs import MicrographRef
@@ -27,7 +28,9 @@ __all__ = [
     "ParticleSet",
     "StackShape",
     "__version__",
+    "extract",
     "write_file",
+    "write_stacks",
 ]
 
 __version__ = package_version()

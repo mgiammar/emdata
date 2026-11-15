@@ -235,6 +235,28 @@ class ParticleSet:
             raise MissingGroupError(f"particle set has no /{name} table")
         return self.tables[name]
 
+    def images(
+        self, rows: Rows | None = None, *, root: str | os.PathLike[str] | None = None
+    ) -> npt.NDArray[Any]:
+        """Return particle images as an ``(n, h, w)`` array.
+
+        Notes
+        -----
+        Images come from ``arrays/image`` if embedded, else from the MRC stacks named by
+        ``image/path`` and ``image/index``.
+
+        Parameters
+        ----------
+        rows
+            Slice, indices or mask of the particles; default all.
+        root
+            Directory that relative stack paths are relative to.
+        """
+        # NOTE: Is it possible to re-structure code layout to avoid circular import?
+        from emdata.images import read_images  # noqa: PLC0415 - circular import
+
+        return read_images(self, rows, root=root)
+
     image = _GroupAccessor("image")
     source = _GroupAccessor("source")
     position = _GroupAccessor("position")
