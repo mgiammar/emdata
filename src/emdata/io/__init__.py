@@ -2,6 +2,32 @@
 
 from __future__ import annotations
 
+from emdata.io.atomic import atomic_h5
 from emdata.io.attrs import read_attrs, to_python, write_attrs
+from emdata.io.encoding import (
+    Categorical,
+    ColumnValues,
+    Encoding,
+    Rows,
+    column_length,
+    encoding_for,
+    encoding_of,
+    read_column,
+    write_column,
+)
 
-__all__ = ["read_attrs", "to_python", "write_attrs"]
+__all__ = [
+    "Categorical",
+    "ColumnValues",
+    "Encoding",
+    "Rows",
+    "atomic_h5",
+    "column_length",
+    "encoding_for",
+    "encoding_of",
+    "read_attrs",
+    "read_column",
+    "to_python",
+    "write_attrs",
+    "write_column",
+]
