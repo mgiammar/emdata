@@ -1,4 +1,4 @@
-"""Atomic creation of HDF5 files."""
+"""Atomic creation of files."""
 
 from __future__ import annotations
 
@@ -11,16 +11,27 @@ from typing import Any
 
 import h5py
 
-__all__ = ["atomic_h5"]
+__all__ = ["atomic_h5", "atomic_path"]
+
+
+@contextmanager
+def atomic_path(path: str | os.PathLike[str]) -> Iterator[Path]:
+    """Yield a temporary path whose file appears at ``path`` only once fully written."""
+    target = Path(path)
+    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        yield temporary
+        with open(temporary, "rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 @contextmanager
 def atomic_h5(path: str | os.PathLike[str], **kwargs: Any) -> Iterator[h5py.File]:
-    """Create an HDF5 file that appears at ``path`` only once fully written.
-
-    The file is written to a temporary name in the same directory and renamed over
-    ``path`` on success. On an exception the temporary file is removed and any
-    existing file at ``path`` is left untouched.
+    """Create an HDF5 file atomically; see :func:`atomic_path`.
 
     Parameters
     ----------
@@ -29,14 +40,5 @@ def atomic_h5(path: str | os.PathLike[str], **kwargs: Any) -> Iterator[h5py.File
     **kwargs
         Passed to ``h5py.File`` (e.g. ``libver``, ``track_order``).
     """
-    target = Path(path)
-    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        with h5py.File(temporary, "w", **kwargs) as file:
-            yield file
-        with open(temporary, "rb") as handle:
-            os.fsync(handle.fileno())
-        os.replace(temporary, target)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+    with atomic_path(path) as temporary, h5py.File(temporary, "w", **kwargs) as file:
+        yield file

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from emdata.io.atomic import atomic_h5
+from emdata.io.atomic import atomic_h5, atomic_path
 from emdata.io.attrs import read_attrs, to_python, write_attrs
 from emdata.io.encoding import (
     Categorical,
@@ -25,6 +25,7 @@ __all__ = [
     "Encoding",
     "Rows",
     "atomic_h5",
+    "atomic_path",
     "column_length",
     "concat_values",
     "encoding_for",

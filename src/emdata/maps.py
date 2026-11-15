@@ -59,18 +59,18 @@ class Grid(BaseModel):
         cls, micrograph: MicrographRef, template_shape: tuple[int, int]
     ) -> Grid:
         """Grid of a valid-mode cross-correlation; indices land on template centers."""
-        h, w = template_shape
+        (height, width), (h, w) = micrograph.shape, template_shape
         return cls(
-            shape=(micrograph.height - h + 1, micrograph.width - w + 1),
+            shape=(height - h + 1, width - w + 1),
             translation=(h // 2, w // 2),
         )
 
     @classmethod
     def binned(cls, micrograph: MicrographRef, factor: int) -> Grid:
         """Grid of a micrograph binned by ``factor``; indices land on bin centers."""
-        center = (factor - 1) / 2
+        (height, width), center = micrograph.shape, (factor - 1) / 2
         return cls(
-            shape=(micrograph.height // factor, micrograph.width // factor),
+            shape=(height // factor, width // factor),
             scale=(factor, factor),
             translation=(center, center),
         )
@@ -267,6 +267,13 @@ class MicrographMaps:
     fieldsets: Mapping[str, FieldSet] = field(default_factory=dict)
     scalars: Mapping[str, Any] = field(default_factory=dict)
     provenance: Provenance = field(default_factory=Provenance)
+
+    def __post_init__(self) -> None:
+        if not self.micrograph.is_complete:
+            raise SchemaError(
+                f"maps of micrograph {self.micrograph.name!r} need its height, "
+                "width and pixel size"
+            )
 
     # ------------------------------------------------------------------
     # Picking

@@ -321,9 +321,14 @@ MICROGRAPHS = TableSpec(
             "Micrograph file, if available.",
             nullable=True,
         ),
-        _col("height", I64, Unit.PIXEL, "Number of rows."),
-        _col("width", I64, Unit.PIXEL, "Number of columns."),
-        _col("pixel_size", F64, Unit.ANGSTROM, "Pixel size of the micrograph."),
+        _col("height", I64, Unit.PIXEL, "Number of rows, if known.", nullable=True),
+        _col("width", I64, Unit.PIXEL, "Number of columns, if known.", nullable=True),
+        _col(
+            "pixel_size",
+            F64,
+            Unit.ANGSTROM,
+            "Pixel size of the micrograph; NaN if unknown.",
+        ),
         _col(
             "checksum",
             DType.STRING,

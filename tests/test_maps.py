@@ -98,6 +98,27 @@ def test_ref_matching() -> None:
     assert not a.matches(a.model_copy(update={"height": 32}))
 
 
+def test_ref_shape_and_pixel_size_may_be_unknown() -> None:
+    unknown = MicrographRef(name="mic_0042")
+    assert not unknown.is_complete
+    with pytest.raises(ValueError, match="unknown"):
+        _ = unknown.shape
+    assert unknown.matches(MIC)
+    assert MIC.matches(unknown)
+    assert not unknown.matches(MIC.model_copy(update={"y_flipped": True}))
+
+    other = MicrographRef(name="mic_0043")
+    assert MicrographRef.from_table(MicrographRef.to_table([other, MIC])) == [
+        other,
+        MIC,
+    ]
+
+
+def test_maps_need_a_complete_micrograph() -> None:
+    with pytest.raises(SchemaError, match="height, width and pixel size"):
+        MicrographMaps(MicrographRef(name="mic_0042"))
+
+
 # ---------------------------------------------------------------------------
 # Grids, fields and fieldsets
 # ---------------------------------------------------------------------------
@@ -235,16 +256,10 @@ def test_rewrite_lazy_maps(tmp_path: Path) -> None:
 
 
 def test_micrograph_image_can_be_stored_as_a_field(tmp_path: Path) -> None:
-    image = (
-        np.random.default_rng(0).normal(size=(MIC.height, MIC.width)).astype(np.float32)
-    )
+    image = np.random.default_rng(0).normal(size=MIC.shape).astype(np.float32)
     maps = MicrographMaps(
         MIC,
-        {
-            "micrograph": FieldSet(
-                Grid(shape=(MIC.height, MIC.width)), {"image": Field(image)}
-            )
-        },
+        {"micrograph": FieldSet(Grid(shape=MIC.shape), {"image": Field(image)})},
     )
     maps.write(tmp_path / "m.h5")
     with EMFile.open(tmp_path / "m.h5") as f:

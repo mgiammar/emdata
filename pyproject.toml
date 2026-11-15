@@ -21,6 +21,9 @@ dependencies = [
 
 [project.optional-dependencies]
 pandas = ["pandas>=2.1"]
+relion = [
+    "starfile>=0.5.13",
+]
 
 [dependency-groups]
 dev = [
@@ -31,6 +34,7 @@ dev = [
     "pytest-cov>=6.0",
     "ruff>=0.8",
     "scipy-stubs>=1.17.1.5",
+    "starfile>=0.5.13",
 ]
 
 [build-system]
@@ -74,7 +78,7 @@ plugins = ["pydantic.mypy"]
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["h5py", "h5py.*"]
+module = ["h5py", "h5py.*", "starfile", "starfile.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
