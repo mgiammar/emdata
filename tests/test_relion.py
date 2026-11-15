@@ -17,6 +17,8 @@ from emdata.converters import relion
 from emdata.errors import SchemaError
 from emdata.validate import validate
 
+DOWNLOADS = Path(__file__).parent / ".downloads"
+
 # A RELION 5.0 Refine3D-style particle file from cryoDRGN's test data (GPL-3.0),
 # downloaded at test time and not committed. Pinned to a commit and checksum.
 RELION5_URL = (
@@ -24,24 +26,74 @@ RELION5_URL = (
     "c69095c6052c12edb76acded6ffe3bbf53000054/tests/data/relion5.star"
 )
 RELION5_SHA256 = "7629fb9015d614a6cdb17d0640e881263889a38a61c60ef4d8ced63e7bdd5fcb"
-DOWNLOADS = Path(__file__).parent / ".downloads"
+
+# RELION's own test files (3dem/em-testdata) from the beta-galactosidase tutorial
+# (EMPIAR-10204): the autopick index, one micrograph's picks, and its micrograph
+# STAR files. Their layout is unchanged in RELION 5.
+EM_TESTDATA = (
+    "https://raw.githubusercontent.com/3dem/em-testdata/"
+    "50c7f5ea70463b36bcf1029b60e0eb9a29ee8dc6/metadata/"
+)
+EM_TESTDATA_SHA256 = {
+    "autopick.star": "75d41a294fb95fb8c5a983fc83435b22a87ba277b6a1517c479733f0589d16ce",
+    "20170629_00049_frameImage_autopick.star": (
+        "af2769a4b733329aefec1027a20d409b88593f39f90b0b61d029c7f05f4f20c5"
+    ),
+    "micrographs_ctf.star": (
+        "f606e083aa33390a1eae3ecd69ea0c830df654b654850da104139dc156115c47"
+    ),
+    "corrected_micrographs.star": (
+        "03f90735f07e8343f217b71efdaf8c3234c10523b0f23e5546732c525b74ef7e"
+    ),
+}
+MICROGRAPH = "MotionCorr/job002/Movies/20170629_00049_frameImage.mrc"
+
+
+def download(url: str, name: str, sha256: str) -> Path:
+    """Download once into tests/.downloads; skip the test when offline."""
+    target = DOWNLOADS / name
+    if not target.exists():
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                data = response.read()
+        except OSError as error:
+            pytest.skip(f"cannot download {url}: {error}")
+        DOWNLOADS.mkdir(exist_ok=True)
+        target.write_bytes(data)
+    if hashlib.sha256(target.read_bytes()).hexdigest() != sha256:
+        target.unlink()
+        pytest.fail(f"{url} does not match its checksum")
+    return target
 
 
 @pytest.fixture(scope="session")
 def relion5() -> Path:
-    target = DOWNLOADS / "relion5.star"
-    if not target.exists():
-        try:
-            with urllib.request.urlopen(RELION5_URL, timeout=30) as response:
-                data = response.read()
-        except OSError as error:
-            pytest.skip(f"cannot download the RELION 5 example: {error}")
-        DOWNLOADS.mkdir(exist_ok=True)
-        target.write_bytes(data)
-    if hashlib.sha256(target.read_bytes()).hexdigest() != RELION5_SHA256:
-        target.unlink()
-        pytest.fail("the downloaded RELION 5 example does not match its checksum")
-    return target
+    return download(RELION5_URL, "relion5.star", RELION5_SHA256)
+
+
+@pytest.fixture(scope="session")
+def em_testdata() -> dict[str, Path]:
+    return {
+        name: download(EM_TESTDATA + name, name, sha256)
+        for name, sha256 in EM_TESTDATA_SHA256.items()
+    }
+
+
+@pytest.fixture
+def project(em_testdata: dict[str, Path], tmp_path: Path) -> Path:
+    """A RELION project holding the one micrograph whose picks are available."""
+    movies = tmp_path / "AutoPick/job004/Movies"
+    movies.mkdir(parents=True)
+    picks = "20170629_00049_frameImage_autopick.star"
+    (movies / picks).write_bytes(em_testdata[picks].read_bytes())
+    index = blocks(em_testdata["autopick.star"])["coordinate_files"]
+    starfile.write(
+        {"coordinate_files": index[index["rlnMicrographName"] == MICROGRAPH]},
+        tmp_path / "AutoPick/job004/autopick.star",
+    )
+    for name in ("micrographs_ctf.star", "corrected_micrographs.star"):
+        (tmp_path / name).write_bytes(em_testdata[name].read_bytes())
+    return tmp_path
 
 
 def blocks(path: Path) -> dict[str, pd.DataFrame]:
@@ -253,7 +305,7 @@ def test_partial_groups_go_to_the_extension(tmp_path: Path) -> None:
 def test_not_a_relion5_particle_file(tmp_path: Path) -> None:
     path = tmp_path / "p.star"
     starfile.write(pd.DataFrame({"rlnCoordinateX": [1.0]}), path)
-    with pytest.raises(SchemaError, match="data_optics and data_particles"):
+    with pytest.raises(SchemaError, match="has no data_optics, data_particles block"):
         relion.read(path)
 
 
@@ -311,3 +363,154 @@ def test_embedded_images_cannot_be_written(tmp_path: Path) -> None:
     )
     with pytest.raises(SchemaError, match="stacks on disk"):
         relion.write(embedded, tmp_path / "out.star")
+
+
+# ---------------------------------------------------------------------------
+# Picks and micrographs (RELION's own test files)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["micrographs_ctf.star", "corrected_micrographs.star"])
+def test_read_micrographs(project: Path, name: str) -> None:
+    refs = relion.read_micrographs(project / name)
+    assert len(refs) == 24
+    assert refs[0] == MicrographRef(
+        name="20170629_00021_frameImage",
+        path="MotionCorr/job002/Movies/20170629_00021_frameImage.mrc",
+        pixel_size=0.885,
+    )
+
+
+def test_read_coordinates(project: Path) -> None:
+    picks = relion.read_coordinates(
+        project / "AutoPick/job004/autopick.star", project_dir=project
+    )
+    original = blocks(
+        project / "AutoPick/job004/Movies/20170629_00049_frameImage_autopick.star"
+    )[""]
+    assert picks.n == len(original) == 195
+    assert picks.shape is StackShape.COORDINATES
+    assert set(picks.groups) == {"source", "position", "pick", "ext.relion"}
+    np.testing.assert_array_equal(picks.position["x"], original["rlnCoordinateX"])
+    np.testing.assert_array_equal(
+        picks.pick["score"], original["rlnAutopickFigureOfMerit"]
+    )
+    # LoG picking writes rlnClassNumber = 0: no class, kept as is.
+    assert set(picks.group("ext.relion")["rlnClassNumber"]) == {0}
+    (ref,) = MicrographRef.from_table(picks.table("micrographs"))
+    assert (ref.name, ref.path, ref.pixel_size) == (
+        "20170629_00049_frameImage",
+        MICROGRAPH,
+        None,
+    )
+
+
+def test_read_coordinates_with_ctf(project: Path, tmp_path: Path) -> None:
+    picks = relion.read_coordinates(
+        project / "AutoPick/job004/autopick.star",
+        ctf=project / "micrographs_ctf.star",
+        project_dir=project,
+    )
+    micrographs = blocks(project / "micrographs_ctf.star")["micrographs"]
+    row = micrographs[micrographs["rlnMicrographName"] == MICROGRAPH].iloc[0]
+    assert set(picks.ctf["defocus_u"]) == {row["rlnDefocusU"]}
+    assert set(picks.ctf["astigmatism_angle"]) == {row["rlnDefocusAngle"]}
+
+    optics = picks.table("optics")
+    assert optics["pixel_size"].tolist() == [0.885]
+    assert optics["voltage"].tolist() == [200.0]
+    assert np.ma.is_masked(optics["image_size"])
+    (ref,) = MicrographRef.from_table(picks.table("micrographs"))
+    assert ref.pixel_size == 0.885
+    assert "rlnMtfFileName" in picks.group("ext.relion_optics")
+
+    roles = {s.role for s in picks.provenance.sources}
+    assert roles == {"relion_coordinates", "relion_micrographs_ctf"}
+    picks.write(tmp_path / "picks.h5")
+    assert validate(tmp_path / "picks.h5").ok
+
+
+def test_write_coordinates_round_trip(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    picks = relion.read_coordinates(
+        project / "AutoPick/job004/autopick.star",
+        ctf=project / "micrographs_ctf.star",
+        project_dir=project,
+    )
+    monkeypatch.chdir(project)  # RELION paths are relative to the project
+    index = relion.write_coordinates(picks, "Import/job100")
+    assert index == Path("Import/job100/coordinates.star")
+
+    entries = blocks(project / index)["coordinate_files"]
+    assert entries.to_dict("records") == [
+        {
+            "rlnMicrographName": MICROGRAPH,
+            "rlnMicrographCoordinates": "Import/job100/20170629_00049_frameImage.star",
+        }
+    ]
+    original = blocks(
+        project / "AutoPick/job004/Movies/20170629_00049_frameImage_autopick.star"
+    )[""]
+    written = blocks(project / "Import/job100/20170629_00049_frameImage.star")[""]
+    assert list(written.columns) == list(original.columns)
+    for column in original.columns:
+        assert written[column].dtype == original[column].dtype
+        np.testing.assert_array_equal(written[column], original[column])
+
+    again = relion.read_coordinates(project / index, project_dir=project)
+    np.testing.assert_array_equal(again.position["y"], picks.position["y"])
+
+
+def test_picks_with_ctf_as_a_particle_file(project: Path, tmp_path: Path) -> None:
+    picks = relion.read_coordinates(
+        project / "AutoPick/job004/autopick.star",
+        ctf=project / "micrographs_ctf.star",
+        project_dir=project,
+    )
+    relion.write(picks, tmp_path / "picks.star")
+    back = relion.read(tmp_path / "picks.star")
+    np.testing.assert_array_equal(back.position["x"], picks.position["x"])
+    np.testing.assert_array_equal(back.ctf["defocus_v"], picks.ctf["defocus_v"])
+
+
+def test_micrograph_missing_from_ctf(project: Path) -> None:
+    ctf = blocks(project / "micrographs_ctf.star")
+    ctf["micrographs"] = ctf["micrographs"].iloc[:3]
+    starfile.write(ctf, project / "few_ctf.star")
+    with pytest.raises(SchemaError, match="20170629_00049_frameImage"):
+        relion.read_coordinates(
+            project / "AutoPick/job004/autopick.star",
+            ctf=project / "few_ctf.star",
+            project_dir=project,
+        )
+
+
+def test_unset_scores_are_not_mapped(tmp_path: Path) -> None:
+    starfile.write(
+        pd.DataFrame(
+            {
+                "rlnCoordinateX": [10.0, 20.0],
+                "rlnCoordinateY": [5.0, 6.0],
+                "rlnAutopickFigureOfMerit": [-999.0, -999.0],  # manual picks
+            }
+        ),
+        tmp_path / "mic_manualpick.star",
+    )
+    starfile.write(
+        {
+            "coordinate_files": pd.DataFrame(
+                {
+                    "rlnMicrographName": ["Movies/mic.mrc"],
+                    "rlnMicrographCoordinates": ["mic_manualpick.star"],
+                }
+            )
+        },
+        tmp_path / "manualpick.star",
+    )
+    picks = relion.read_coordinates(tmp_path / "manualpick.star", project_dir=tmp_path)
+    assert not picks.has("pick")
+    assert picks.group("ext.relion")["rlnAutopickFigureOfMerit"].tolist() == [
+        -999.0,
+        -999.0,
+    ]
