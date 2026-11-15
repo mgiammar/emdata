@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from emdata.columns import Column, ColumnGroup
-from emdata.file import EMFile
+from emdata.file import EMFile, write_file
 from emdata.io import Categorical
+from emdata.maps import Field, FieldMeta, FieldRole, FieldSet, Grid, MicrographMaps
+from emdata.micrographs import MicrographRef
 from emdata.particles import ParticleSet, StackShape
 from emdata.spec import SPEC_NAME, SPEC_VERSION, package_version
 
@@ -15,9 +17,17 @@ __all__ = [
     "Column",
     "ColumnGroup",
     "EMFile",
+    "Field",
+    "FieldMeta",
+    "FieldRole",
+    "FieldSet",
+    "Grid",
+    "MicrographMaps",
+    "MicrographRef",
     "ParticleSet",
     "StackShape",
     "__version__",
+    "write_file",
 ]
 
 __version__ = package_version()

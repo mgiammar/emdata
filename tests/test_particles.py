@@ -22,6 +22,7 @@ from emdata.errors import (
     SpecVersionError,
 )
 from emdata.io import write_attrs
+from emdata.micrographs import MicrographRef
 from emdata.provenance import Provenance
 from emdata.rotations import pose_rotation
 
@@ -36,20 +37,14 @@ IMAGE = ImageConvention(
 BLOB = PickConvention(score_kind=v.ScoreKind.NCC, higher_is_better=True)
 
 
-def micrographs(ids: list[int], names: list[str] | None = None) -> ColumnGroup:
-    names = names or [f"mic_{i}" for i in ids]
-    return ColumnGroup.create(
-        "micrographs",
-        {
-            "id": ids,
-            "name": names,
-            "path": [f"{n}.mrc" for n in names],
-            "height": [4096] * len(ids),
-            "width": [4096] * len(ids),
-            "pixel_size": [1.06] * len(ids),
-        },
-        MicrographsConvention(checksum_algorithm=v.ChecksumAlgorithm.NONE),
-        table=True,
+def micrographs(names: list[str], height: int = 4096) -> ColumnGroup:
+    return MicrographRef.to_table(
+        [
+            MicrographRef(
+                name=n, height=height, width=4096, pixel_size=1.06, path=f"{n}.mrc"
+            )
+            for n in names
+        ]
     )
 
 
@@ -94,7 +89,7 @@ def two_dtm() -> ParticleSet:
             ),
         ],
         ids=[100, 101, 102, 103, 104],
-        tables=[micrographs([7, 8]), optics()],
+        tables=[micrographs(["mic_7", "mic_8"]), optics()],
         provenance=Provenance(producer="leopard_em"),
     )
 
@@ -232,7 +227,19 @@ def test_group_creation_errors(
 def test_nullable_columns_accept_masked_or_plain_values() -> None:
     image_size = optics()["image_size"]
     assert isinstance(image_size, np.ma.MaskedArray)
-    assert micrographs([1], ["m"])["path"].tolist() == ["m.mrc"]  # plain list accepted
+    paths = ColumnGroup.create(
+        "micrographs",
+        {
+            "name": ["m"],
+            "path": ["m.mrc"],
+            "height": [1],
+            "width": [1],
+            "pixel_size": [1.0],
+        },
+        MicrographsConvention(checksum_algorithm=v.ChecksumAlgorithm.NONE),
+        table=True,
+    )
+    assert paths["path"].tolist() == ["m.mrc"]  # plain list accepted
 
 
 def test_string_columns_accept_categoricals() -> None:
@@ -249,7 +256,7 @@ def test_string_columns_accept_categoricals() -> None:
         ({"ids": [-1, 1, 2, 3, 4]}, "outside the uint64 range"),
         ({"tables": [optics()]}, "requires table '/micrographs'"),
         (
-            {"tables": [micrographs([7]), optics()]},
+            {"tables": [micrographs(["mic_7"]), optics()]},
             r"source/micrograph must index rows of /micrographs \(0..0\)",
         ),
     ],
@@ -435,11 +442,11 @@ def test_concat_merges_tables_and_remaps_indices(two_dtm: ParticleSet) -> None:
     other = ParticleSet.create(
         [g.take([0, 1]) for g in two_dtm.groups.values()],
         ids=[200, 201],
-        tables=[micrographs([9, 8], names=["mic_9", "mic_8"]), optics()],
+        tables=[micrographs(["mic_9", "mic_8"]), optics()],
     )
     merged = two_dtm.concat(other)
     assert merged.n == 7
-    assert merged.table("micrographs")["id"].tolist() == [7, 8, 9]
+    assert merged.table("micrographs")["name"].tolist() == ["mic_7", "mic_8", "mic_9"]
     assert merged.table("optics").n == 1
     # other's rows 0 and 1 pointed at its micrographs 9 and 8.
     assert merged.source["micrograph"].tolist() == [0, 1, 0, 1, 1, 2, 1]
@@ -462,9 +469,9 @@ def test_concat_rejects_conflicts(two_dtm: ParticleSet) -> None:
     renamed = ParticleSet.create(
         two_dtm.groups.values(),
         ids=[1, 2, 3, 4, 5],
-        tables=[micrographs([7, 8], ["x", "y"]), optics()],
+        tables=[micrographs(["mic_7", "mic_8"], height=2048), optics()],
     )
-    with pytest.raises(SchemaError, match="micrographs rows with id 7 differ"):
+    with pytest.raises(SchemaError, match="micrographs named 'mic_7' differ"):
         two_dtm.concat(renamed)
     split_only = ParticleSet.create(
         [ColumnGroup.create("split", {"half_set": [0]})], ids=[999]

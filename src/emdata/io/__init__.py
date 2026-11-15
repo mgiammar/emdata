@@ -15,6 +15,7 @@ from emdata.io.encoding import (
     encoding_of,
     read_column,
     row_indices,
+    to_list,
     write_column,
 )
 
@@ -31,6 +32,7 @@ __all__ = [
     "read_attrs",
     "read_column",
     "row_indices",
+    "to_list",
     "to_python",
     "write_attrs",
     "write_column",

@@ -1,20 +1,28 @@
-"""Opening emdata files."""
+"""Opening and writing emdata files."""
 
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable, Mapping
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 
 import h5py
 import pydantic
 
 from emdata.errors import SpecVersionError
-from emdata.io import read_attrs
+from emdata.io import atomic_h5, read_attrs
+from emdata.maps import MicrographMaps, read_maps, write_maps
 from emdata.particles import ParticleSet
-from emdata.spec import SPEC_NAME, RootAttrs, SpecVersion, check_readable
+from emdata.spec import (
+    SPEC_NAME,
+    RootAttrs,
+    SpecVersion,
+    check_readable,
+    write_root_attrs,
+)
 
-__all__ = ["EMFile"]
+__all__ = ["EMFile", "write_file"]
 
 
 class EMFile:
@@ -70,6 +78,10 @@ class EMFile:
         """Return the file's particle set, with lazily read columns."""
         return ParticleSet.read_from(self._file)
 
+    def maps(self) -> dict[str, MicrographMaps]:
+        """Return the file's micrograph maps by micrograph name; data stays lazy."""
+        return read_maps(self._file)
+
     def close(self) -> None:
         """Close the file; lazy columns not yet read become unreadable."""
         self._file.close()
@@ -84,3 +96,18 @@ class EMFile:
         tb: TracebackType | None,
     ) -> None:
         self.close()
+
+
+def write_file(
+    path: str | os.PathLike[str],
+    *,
+    particles: ParticleSet | None = None,
+    maps: Iterable[MicrographMaps] = (),
+    dataset_options: Mapping[str, Any] | None = None,
+) -> None:
+    """Write a particle set and any number of micrograph maps to one file atomically."""
+    with atomic_h5(path) as file:
+        write_root_attrs(file)
+        if particles is not None:
+            particles.write_into(file, dataset_options)
+        write_maps(file, maps, dataset_options)

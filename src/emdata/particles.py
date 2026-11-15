@@ -24,8 +24,10 @@ from emdata.io import (
     concat_values,
     read_attrs,
     row_indices,
+    to_list,
     write_attrs,
 )
+from emdata.micrographs import MicrographRef
 from emdata.provenance import Operation, Provenance
 from emdata.schema import (
     PARTICLE_ID,
@@ -35,7 +37,7 @@ from emdata.schema import (
     is_extension_name,
     missing_dependencies,
 )
-from emdata.spec import RootAttrs
+from emdata.spec import write_root_attrs
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -167,6 +169,10 @@ class ParticleSet:
         return particles
 
     def _check_table_references(self) -> None:
+        if "micrographs" in self.tables:
+            names = self.tables["micrographs"]["name"]
+            if len(set(names.tolist())) != len(names):
+                raise SchemaError("micrograph names must be unique")
         for (group, column), table in _TABLE_REFERENCES.items():
             if group in self.groups:
                 rows = np.asarray(self.groups[group][column])
@@ -258,12 +264,13 @@ class ParticleSet:
             provenance=self.provenance.with_operation(operation),
         )
 
-    def concat(self, *others: ParticleSet) -> ParticleSet:
+    def concat(self, *others: ParticleSet, renumber_ids: bool = False) -> ParticleSet:
         """Concatenate particle sets with the same groups, columns and conventions.
 
-        Root tables are concatenated and deduplicated (micrographs by ``id``, optics
-        by identical rows), and the indices into them are remapped. Arrays are
-        loaded into memory.
+        Root tables are concatenated and deduplicated (micrographs by identity, see
+        :meth:`MicrographRef.matches`; optics by identical rows), and the indices
+        into them are remapped. Arrays are loaded into memory. With
+        ``renumber_ids``, ids become ``0 .. n-1``; otherwise they must not repeat.
         """
         sets = (self, *others)
         _check_compatible(sets)
@@ -271,10 +278,8 @@ class ParticleSet:
         tables: dict[str, ColumnGroup] = {}
         remaps: dict[str, list[npt.NDArray[np.intp]]] = {}
         for name in self.tables:
-            key = "id" if name == "micrographs" else None
-            tables[name], remaps[name] = _merge_tables(
-                [s.tables[name] for s in sets], key
-            )
+            merge = _merge_micrographs if name == "micrographs" else _merge_rows
+            tables[name], remaps[name] = merge([s.tables[name] for s in sets])
 
         groups: dict[str, ColumnGroup] = {}
         for name, group in self.groups.items():
@@ -289,8 +294,10 @@ class ParticleSet:
                 columns[column_name] = column.with_values(concat_values(parts))
             groups[name] = dataclasses.replace(group, columns=columns)
 
-        ids = np.concatenate([np.asarray(s.id.values) for s in sets])
-        if len(np.unique(ids)) != len(ids):
+        ids = np.concatenate([s.ids for s in sets])
+        if renumber_ids:
+            ids = np.arange(len(ids), dtype=np.uint64)
+        elif len(np.unique(ids)) != len(ids):
             raise SchemaError("particle ids are not unique across the sets")
         operation = Operation(name="concat", parameters={"n": [s.n for s in sets]})
         return ParticleSet(
@@ -350,13 +357,13 @@ class ParticleSet:
             ``h5py.Group.create_dataset`` keyword arguments (compression, chunks).
         """
         with atomic_h5(path) as file:
+            write_root_attrs(file)
             self.write_into(file, dataset_options)
 
     def write_into(
         self, file: h5py.File, dataset_options: Mapping[str, Any] | None = None
     ) -> None:
-        """Write into an open, empty HDF5 file."""
-        write_attrs(file, RootAttrs().model_dump())
+        """Write ``/particles``, the tables and ``/provenance`` into an open file."""
         node = file.create_group("particles")
         write_attrs(
             node, {"kind": "particle_set", "version": PARTICLE_SET_VERSION, "n": self.n}
@@ -447,44 +454,44 @@ def _check_compatible(sets: Sequence[ParticleSet]) -> None:
                 raise SchemaError(f"conventions of {a.name!r} differ")
 
 
-def _python_rows(table: ColumnGroup) -> list[tuple[Any, ...]]:
-    lists = [_python_values(c.values) for c in table.columns.values()]
-    return list(zip(*lists, strict=True))
+Merged = tuple[ColumnGroup, list[npt.NDArray[np.intp]]]
 
 
-def _python_values(values: ColumnValues) -> list[Any]:
-    if isinstance(values, Categorical):
-        return list(values.to_values())
-    if isinstance(values, np.ma.MaskedArray):
-        mask = np.ma.getmaskarray(values)
-        return [
-            None if m else v for v, m in zip(values.data.tolist(), mask, strict=True)
-        ]
-    return list(values.tolist())
+def _split_remap(
+    remap: list[int], tables: Sequence[ColumnGroup]
+) -> list[npt.NDArray[np.intp]]:
+    bounds = np.cumsum([0, *(t.n or 0 for t in tables)])
+    array = np.asarray(remap, dtype=np.intp)
+    return [array[a:b] for a, b in itertools.pairwise(bounds)]
 
 
-def _merge_tables(
-    tables: Sequence[ColumnGroup], key: str | None
-) -> tuple[ColumnGroup, list[npt.NDArray[np.intp]]]:
-    """Concatenate tables keeping the first row per key; return row remaps."""
+def _merge_micrographs(tables: Sequence[ColumnGroup]) -> Merged:
+    """Merge micrograph tables by identity; return the table and per-table remaps."""
+    merged: dict[str, MicrographRef] = {}
+    remap: list[int] = []
+    for ref in (r for t in tables for r in MicrographRef.from_table(t)):
+        kept = merged.setdefault(ref.name, ref)
+        if not kept.matches(ref):
+            raise SchemaError(f"micrographs named {ref.name!r} differ")
+        remap.append(list(merged).index(ref.name))
+    return MicrographRef.to_table(list(merged.values())), _split_remap(remap, tables)
+
+
+def _merge_rows(tables: Sequence[ColumnGroup]) -> Merged:
+    """Merge tables keeping one copy of identical rows; return per-table remaps."""
     first = tables[0]
-    rows = [row for t in tables for row in _python_rows(t)]
-    names = list(first.columns)
-    keys = rows if key is None else [row[names.index(key)] for row in rows]
-
-    seen: dict[Any, int] = {}
+    lists = [
+        to_list(concat_values([t.columns[c].values for t in tables]))
+        for c in first.columns
+    ]
+    seen: dict[tuple[Any, ...], int] = {}
     keep: list[int] = []
-    remap = np.empty(len(rows), dtype=np.intp)
-    for i, (k, row) in enumerate(zip(keys, rows, strict=True)):
-        if k in seen:
-            if rows[keep[seen[k]]] != row:
-                raise SchemaError(
-                    f"/{first.name} rows with {key or 'key'} {k!r} differ"
-                )
-        else:
-            seen[k] = len(keep)
+    remap: list[int] = []
+    for i, row in enumerate(zip(*lists, strict=True)):
+        if row not in seen:
+            seen[row] = len(keep)
             keep.append(i)
-        remap[i] = seen[k]
+        remap.append(seen[row])
 
     index = np.asarray(keep, dtype=np.intp)
     columns = {
@@ -493,11 +500,7 @@ def _merge_tables(
         )
         for name, column in first.columns.items()
     }
-    bounds = np.cumsum([0, *(t.n or 0 for t in tables)])
-    return (
-        dataclasses.replace(first, columns=columns),
-        [remap[a:b] for a, b in itertools.pairwise(bounds)],
-    )
+    return dataclasses.replace(first, columns=columns), _split_remap(remap, tables)
 
 
 def _to_pandas(values: ColumnValues) -> Any:
@@ -514,5 +517,5 @@ def _to_pandas(values: ColumnValues) -> Any:
             return pd.arrays.IntegerArray(values.data, mask)
         if kind == "b":
             return pd.arrays.BooleanArray(values.data, mask)
-        return pd.array(_python_values(values), dtype="string")
+        return pd.array(to_list(values), dtype="string")
     return values

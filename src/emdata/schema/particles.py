@@ -309,16 +309,10 @@ MICROGRAPHS = TableSpec(
     description="One row per micrograph that particles or maps refer to.",
     columns=(
         _col(
-            "id",
-            DType.UINT64,
-            Unit.DIMENSIONLESS,
-            "Stable micrograph identifier, unique within the file.",
-        ),
-        _col(
             "name",
             DType.STRING,
             Unit.DIMENSIONLESS,
-            "Micrograph name, by the name_rule descriptor.",
+            "Micrograph identity, by the name_rule descriptor; unique in the table.",
         ),
         _col(
             "path",

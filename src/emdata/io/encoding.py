@@ -36,6 +36,7 @@ __all__ = [
     "encoding_of",
     "read_column",
     "row_indices",
+    "to_list",
     "write_column",
 ]
 
@@ -166,6 +167,18 @@ def concat_values(parts: Sequence[ColumnValues]) -> ColumnValues:
     if any(isinstance(p, np.ma.MaskedArray) for p in parts):
         return np.ma.concatenate(parts)
     return np.concatenate(parts)
+
+
+def to_list(values: ColumnValues) -> list[Any]:
+    """Return column values as a Python list, ``None`` where missing."""
+    if isinstance(values, Categorical):
+        return list(values.to_values())
+    if isinstance(values, np.ma.MaskedArray):
+        mask = np.ma.getmaskarray(values).tolist()
+        return [
+            None if m else v for v, m in zip(values.data.tolist(), mask, strict=True)
+        ]
+    return list(values.tolist())
 
 
 def _as_column_array(values: Any) -> npt.NDArray[Any]:

@@ -7,9 +7,11 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _dist_version
 from typing import Final, Literal, NamedTuple, Self
 
+import h5py
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from emdata.errors import SpecVersionError
+from emdata.io.attrs import write_attrs
 
 __all__ = [
     "SPEC_NAME",
@@ -18,6 +20,7 @@ __all__ = [
     "SpecVersion",
     "check_readable",
     "package_version",
+    "write_root_attrs",
 ]
 
 SPEC_NAME: Final = "emdata"
@@ -116,3 +119,8 @@ class RootAttrs(BaseModel):
     def version(self) -> SpecVersion:
         """Parsed specification version."""
         return SpecVersion.parse(self.spec_version)
+
+
+def write_root_attrs(file: h5py.File) -> None:
+    """Mark an open HDF5 file as an emdata file written by this package."""
+    write_attrs(file, RootAttrs().model_dump())
