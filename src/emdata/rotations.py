@@ -16,7 +16,7 @@ import numpy.typing as npt
 from pydantic import BaseModel, ConfigDict
 from scipy.spatial.transform import Rotation
 
-from emdata.conventions.vocabulary import AngleUnits
+from emdata.metadata import AngleUnits
 
 if TYPE_CHECKING:
     from emdata.columns import ColumnGroup

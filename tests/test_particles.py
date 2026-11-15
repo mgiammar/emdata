@@ -7,16 +7,8 @@ import numpy as np
 import pytest
 
 from emdata import Categorical, ColumnGroup, EMFile, ParticleSet, StackShape
-from emdata.conventions import (
-    ImageConvention,
-    MicrographsConvention,
-    PickConvention,
-    PositionConvention,
-    ShiftConvention,
-)
-from emdata.conventions import vocabulary as v
+from emdata import metadata as v
 from emdata.errors import (
-    ConventionError,
     MissingGroupError,
     SchemaError,
     SpecVersionError,
@@ -27,14 +19,14 @@ from emdata.provenance import Provenance
 from emdata.rotations import pose_rotation
 
 RNG = np.random.default_rng(7)
-IMAGE = ImageConvention(
+IMAGE = v.ImageState(
     contrast=v.Contrast.DARK_PARTICLES,
     normalization=v.Normalization.NONE,
     ctf_applied=v.CtfApplied.NONE,
     whitened=v.Tristate.UNKNOWN,
     dose_weighted=v.Tristate.TRUE,
 )
-BLOB = PickConvention(score_kind=v.ScoreKind.NCC, higher_is_better=True)
+BLOB = v.PickScore(score_kind=v.ScoreKind.NCC, higher_is_better=True)
 
 
 def micrographs(names: list[str], height: int = 4096) -> ColumnGroup:
@@ -122,9 +114,9 @@ def spa() -> ParticleSet:
 # ---------------------------------------------------------------------------
 
 
-def test_create_fills_schema_metadata_and_conventions(two_dtm: ParticleSet) -> None:
+def test_create_fills_schema_metadata(two_dtm: ParticleSet) -> None:
     position = two_dtm.position
-    assert position.convention == PositionConvention()
+    assert position.meta is None
     assert position.columns["x"].units == "pixel"
     assert position["x"].dtype == np.float64
     assert two_dtm.ids.dtype == np.uint64
@@ -169,7 +161,7 @@ def test_integers_are_widened_floats_are_not_truncated() -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "columns", "convention", "error", "message"),
+    ("name", "columns", "meta", "error", "message"),
     [
         ("position", {"x": [1.0]}, None, SchemaError, r"missing columns \['y'\]"),
         (
@@ -187,22 +179,11 @@ def test_integers_are_widened_floats_are_not_truncated() -> None:
             "differ in length",
         ),
         ("rln", {"x": [1.0]}, None, SchemaError, "not a standard group"),
-        ("image", {}, None, ConventionError, "contrast"),
-        ("pick", {"score": [1.0]}, None, ConventionError, "higher_is_better"),
-        (
-            "shift",
-            {"x": [0.0], "y": [0.0]},
-            ShiftConvention(units="pixel"),
-            ConventionError,
-            "not canonical",
-        ),
-        (
-            "shift",
-            {"x": [0.0], "y": [0.0]},
-            PositionConvention(),
-            ConventionError,
-            "needs a ShiftConvention",
-        ),
+        ("image", {}, None, SchemaError, "needs its ImageState"),
+        ("pick", {"score": [1.0]}, None, SchemaError, "needs its PickScore"),
+        ("pick", {"score": [1.0]}, IMAGE, SchemaError, "needs a PickScore"),
+        ("shift", {"x": [0.0], "y": [0.0]}, BLOB, SchemaError, "has no metadata"),
+        ("ext.relion", {"a": [0.0]}, BLOB, SchemaError, "has no metadata"),
         (
             "class",
             {"label": np.ma.MaskedArray([1], mask=[True])},
@@ -216,12 +197,12 @@ def test_integers_are_widened_floats_are_not_truncated() -> None:
 def test_group_creation_errors(
     name: str,
     columns: dict[str, object],
-    convention: object,
+    meta: v.Metadata | None,
     error: type[Exception],
     message: str,
 ) -> None:
     with pytest.raises(error, match=message):
-        ColumnGroup.create(name, columns, convention)  # type: ignore[arg-type]
+        ColumnGroup.create(name, columns, meta)
 
 
 def test_nullable_columns_accept_masked_or_plain_values() -> None:
@@ -236,7 +217,7 @@ def test_nullable_columns_accept_masked_or_plain_values() -> None:
             "width": [1],
             "pixel_size": [1.0],
         },
-        MicrographsConvention(checksum_algorithm=v.ChecksumAlgorithm.NONE),
+        v.MicrographsMeta(checksum_algorithm=v.ChecksumAlgorithm.NONE),
         table=True,
     )
     assert paths["path"].tolist() == ["m.mrc"]  # plain list accepted
@@ -312,7 +293,7 @@ def test_round_trip_is_lazy_and_exact(two_dtm: ParticleSet, tmp_path: Path) -> N
         assert list(particles.groups) == list(two_dtm.groups)
         for name, group in two_dtm.groups.items():
             read = particles.groups[name]
-            assert read.convention == group.convention
+            assert read.meta == group.meta
             assert list(read.columns) == list(
                 group.columns
             )  # order kept, not alphabetical
@@ -335,7 +316,7 @@ def test_embedded_images_round_trip(spa: ParticleSet, tmp_path: Path) -> None:
         np.testing.assert_array_equal(
             images.take([5, 0]).values, spa.arrays["image"].to_numpy()[[5, 0]]
         )
-        assert particles.image.convention == IMAGE
+        assert particles.image.meta == IMAGE
         assert f.h5["particles/arrays/image"].compression == "gzip"
 
 
@@ -405,14 +386,12 @@ def test_non_emdata_file_is_rejected(tmp_path: Path) -> None:
         EMFile.open(tmp_path / "x.h5")
 
 
-def test_non_canonical_standard_group_on_disk_is_rejected(
-    spa: ParticleSet, tmp_path: Path
-) -> None:
+def test_invalid_metadata_on_disk_is_rejected(spa: ParticleSet, tmp_path: Path) -> None:
     path = tmp_path / "a.h5"
     spa.write(path)
     with h5py.File(path, "a") as f:
-        write_attrs(f["particles/shift"], {"sign": "center = position - shift"})
-    with EMFile.open(path) as f, pytest.raises(ConventionError, match="shift"):
+        write_attrs(f["particles/image"], {"contrast": "glowing"})
+    with EMFile.open(path) as f, pytest.raises(ValueError, match="contrast"):
         f.particles()
 
 

@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
@@ -41,29 +41,21 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import starfile
+from pydantic import JsonValue
 
 from emdata.columns import ColumnGroup
-from emdata.conventions import (
-    ClassConvention,
-    Convention,
-    ImageConvention,
-    PickConvention,
-    ShiftConvention,
-    SplitConvention,
-)
-from emdata.conventions.vocabulary import (
-    Contrast,
-    CtfApplied,
-    IndexBase,
-    Normalization,
-    ScoreKind,
-    ShiftSign,
-    Tristate,
-)
-from emdata.convert import from_canonical, to_canonical
 from emdata.errors import SchemaError
 from emdata.images import write_stacks
 from emdata.io import Categorical, atomic_path
+from emdata.metadata import (
+    Contrast,
+    CtfApplied,
+    ImageState,
+    Normalization,
+    PickScore,
+    ScoreKind,
+    Tristate,
+)
 from emdata.micrographs import MicrographRef
 from emdata.particles import ParticleSet
 from emdata.provenance import Operation, Provenance, SourceFile
@@ -109,13 +101,21 @@ _COORDINATES: Final = (
 )
 _INDEX_FILE: Final = "coordinates.star"
 _UNSET: Final = -999
-# RELION's conventions, where they differ from the canonical ones.
-_PRESET: Final[Mapping[str, Convention]] = {
-    "shift": ShiftConvention(sign=ShiftSign.CENTER_IS_POSITION_MINUS_SHIFT),
-    "split": SplitConvention(index_base=IndexBase.ONE),
-    "class": ClassConvention(index_base=IndexBase.ONE),
-    "pick": PickConvention(score_kind=ScoreKind.FIGURE_OF_MERIT, higher_is_better=True),
+# RELION value -> emdata value, for every mapped column of the group, and back.
+# RELION's origin is subtracted (center = coordinate - origin); its labels are 1-based.
+_FROM_RELION: Final[Mapping[str, Callable[[Any], Any]]] = {
+    "shift": np.negative,
+    "split": lambda v: v - 1,
+    "class": lambda v: v - 1,
 }
+_TO_RELION: Final[Mapping[str, Callable[[Any], Any]]] = {
+    "shift": np.negative,
+    "split": lambda v: v + 1,
+    "class": lambda v: v + 1,
+}
+_PICK_SCORE: Final = PickScore(
+    score_kind=ScoreKind.FIGURE_OF_MERIT, higher_is_better=True
+)
 
 # RELION's default background circle is 75% of the box.
 _BACKGROUND_FRACTION: Final = 0.75
@@ -124,7 +124,7 @@ _BACKGROUND_FRACTION: Final = 0.75
 def read(
     path: str | os.PathLike[str],
     *,
-    image: ImageConvention | None = None,
+    image: ImageState | None = None,
     micrographs: Iterable[MicrographRef] = (),
 ) -> ParticleSet:
     """Read a RELION 5 particle STAR file.
@@ -137,12 +137,11 @@ def read(
         State of the particle images, which RELION does not record. By default,
         RELION's usual extraction output: dark particles, background normalized
         within 75% of the box, CTF premultiplied as ``rlnCtfDataAreCtfPremultiplied``
-        says, not whitened, dose weighting unknown.
+        says, not whitened, dose weighting unknown; recorded as assumed.
     micrographs
         Known micrographs, matched by name (file stem), to fill in the shape and
         pixel size that particle files do not record; see :func:`read_micrographs`.
     """
-    assumed = image is None
     optics, particles = _blocks(path, "optics", "particles")
     star = _columns(particles)
 
@@ -152,11 +151,7 @@ def read(
     if "rlnImageName" in star and image is None:
         image = _default_image(optics)
 
-    provenance = _provenance(
-        "relion.read",
-        {path: "relion_particles"},
-        image_state_assumed=assumed,
-    )
+    provenance = _provenance("relion.read", {path: "relion_particles"})
     return _particle_set(
         star,
         optics,
@@ -193,7 +188,7 @@ def read_coordinates(
     *,
     ctf: str | os.PathLike[str] | None = None,
     micrographs: Iterable[MicrographRef] = (),
-    project_dir: str | os.PathLike[str] = ".",
+    root: str | os.PathLike[str] | None = None,
 ) -> ParticleSet:
     """Read RELION picks: a coordinate index and the coordinate files it lists.
 
@@ -208,8 +203,9 @@ def read_coordinates(
         The optics pixel size is then the micrograph's, since picks have no images.
     micrographs
         Known micrographs, matched by name; they take precedence over ``ctf``.
-    project_dir
-        RELION project directory, which the paths in ``index`` are relative to.
+    root
+        RELION project directory, which the paths in ``index`` are relative to;
+        default the working directory.
     """
     (files,) = _blocks(index, "coordinate_files")
     frames = []
@@ -218,7 +214,7 @@ def read_coordinates(
         files["rlnMicrographName"], files["rlnMicrographCoordinates"], strict=True
     ):
         (frame,) = starfile.read(
-            Path(project_dir) / coordinates, always_dict=True
+            Path(root or ".") / coordinates, always_dict=True
         ).values()
         frames.append(frame.assign(rlnMicrographName=micrograph))
 
@@ -367,7 +363,7 @@ def _particle_set(
     optics: pd.DataFrame | None,
     *,
     optics_columns: Mapping[str, str],
-    image: ImageConvention | None,
+    image: ImageState | None,
     micrographs: Iterable[MicrographRef],
     provenance: Provenance,
 ) -> ParticleSet:
@@ -396,15 +392,14 @@ def _particle_set(
 
     if "rlnImageName" in star:
         assert image is not None
-        preset = image.model_copy(update={"index_base": IndexBase.ONE})
         index, stacks = zip(
             *(str(s).split("@", 1) for s in star["rlnImageName"]), strict=True
         )
-        columns, convention = to_canonical(
-            {"index": np.asarray(index, dtype=np.int64), "path": np.asarray(stacks)},
-            preset,
-        )
-        groups.append(ColumnGroup.create("image", columns, convention))
+        columns = {
+            "index": np.asarray(index, dtype=np.int64) - 1,  # RELION's is 1-based
+            "path": np.asarray(stacks),
+        }
+        groups.append(ColumnGroup.create("image", columns, image))
 
     if "rlnMicrographName" in star:
         source, table = _micrographs(star["rlnMicrographName"], micrographs)
@@ -437,16 +432,16 @@ def _standard_groups(
         if any(np.any(v == _UNSET) for v in present.values()):
             continue
 
-        convention = None
-
-        if name in _PRESET:
-            present, convention = to_canonical(present, _PRESET[name])
+        if name in _FROM_RELION:
+            present = {c: _FROM_RELION[name](v) for c, v in present.items()}
 
         if name in ("split", "class") and any(np.any(v < 0) for v in present.values()):
             continue
 
         used.update(mapping[c] for c in present)
-        groups.append(ColumnGroup.create(name, present, convention))
+        groups.append(
+            ColumnGroup.create(name, present, _PICK_SCORE if name == "pick" else None)
+        )
 
     return groups
 
@@ -464,10 +459,7 @@ def _particle_columns(particles: ParticleSet) -> dict[str, Any]:
                 "embedded images"
             )
 
-        assert isinstance(image.convention, ImageConvention)
-
-        preset = image.convention.model_copy(update={"index_base": IndexBase.ONE})
-        index = from_canonical({"index": image["index"]}, preset)["index"]
+        index = image["index"] + 1
         columns["rlnImageName"] = [
             f"{i:06d}@{p}" for i, p in zip(index, image["path"], strict=True)
         ]
@@ -481,8 +473,8 @@ def _particle_columns(particles: ParticleSet) -> dict[str, Any]:
         if particles.has(name):
             group = particles.group(name)
             values = {c: group[c] for c in mapping if c in group}
-            if name in _PRESET:
-                values = from_canonical(values, _PRESET[name])
+            if name in _TO_RELION:
+                values = {c: _TO_RELION[name](v) for c, v in values.items()}
             columns.update({mapping[c]: v for c, v in values.items()})
 
     if particles.has("ext.relion"):
@@ -495,7 +487,6 @@ def _particle_columns(particles: ParticleSet) -> dict[str, Any]:
 def _provenance(
     operation: str,
     sources: Mapping[str | os.PathLike[str], str],
-    **parameters: bool,
 ) -> Provenance:
     """Provenance of a read: the source files with checksums, and the operation."""
     files = tuple(
@@ -506,9 +497,9 @@ def _provenance(
         )
         for path, role in sources.items()
     )
-    paths = {role: str(path) for path, role in sources.items()}
+    paths: dict[str, JsonValue] = {role: str(path) for path, role in sources.items()}
     return Provenance(producer="relion", sources=files).with_operation(
-        Operation(name=operation, parameters={**paths, **parameters})
+        Operation(name=operation, parameters=paths)
     )
 
 
@@ -555,8 +546,8 @@ def _optics_block(
     block.setdefault("rlnImageDimensionality", np.full(len(used), 2))
 
     if particles.has("image"):
-        image = particles.image.convention
-        assert isinstance(image, ImageConvention)
+        image = particles.image.meta
+        assert isinstance(image, ImageState)
         premultiplied = int(image.ctf_applied is CtfApplied.MULTIPLIED)
         block.setdefault(
             "rlnCtfDataAreCtfPremultiplied", np.full(len(used), premultiplied)
@@ -569,21 +560,22 @@ def _float_format(value: float) -> str:
     return repr(float(value))
 
 
-def _default_image(optics: pd.DataFrame) -> ImageConvention:
+def _default_image(optics: pd.DataFrame) -> ImageState:
     sizes = set(optics["rlnImageSize"].tolist()) if "rlnImageSize" in optics else set()
     premultiplied = set(optics.get("rlnCtfDataAreCtfPremultiplied", pd.Series([0])))
     if len(sizes) != 1 or len(premultiplied) != 1:
         raise SchemaError(
             "optics groups differ in image size or CTF premultiplication; "
-            "pass image= to state the image convention"
+            "pass image= to state the image state"
         )
-    return ImageConvention(
+    return ImageState(
         contrast=Contrast.DARK_PARTICLES,
         normalization=Normalization.BACKGROUND_MEAN0_STD1,
         normalization_diameter=_BACKGROUND_FRACTION * sizes.pop(),
         ctf_applied=CtfApplied.MULTIPLIED if premultiplied.pop() else CtfApplied.NONE,
         whitened=Tristate.FALSE,
         dose_weighted=Tristate.UNKNOWN,
+        assumed=True,
     )
 
 

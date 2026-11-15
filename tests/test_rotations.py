@@ -5,7 +5,7 @@ import numpy.typing as npt
 import pydantic
 import pytest
 
-from emdata.conventions.vocabulary import AngleUnits
+from emdata.metadata import AngleUnits
 from emdata.rotations import (
     PoseFormat,
     PoseRepresentation,

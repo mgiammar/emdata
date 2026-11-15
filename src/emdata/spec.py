@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _dist_version
@@ -14,6 +15,7 @@ from emdata.errors import SpecVersionError
 from emdata.io.attrs import read_attrs, write_attrs
 
 __all__ = [
+    "CONVENTIONS",
     "SPEC_NAME",
     "SPEC_VERSION",
     "RootAttrs",
@@ -55,6 +57,29 @@ class SpecVersion(NamedTuple):
 
 
 SPEC_VERSION = SpecVersion(0, 1, 0)
+
+# What stored values mean, fixed by the specification version. Written to every file
+# as the root ``conventions`` attribute, so files explain themselves.
+CONVENTIONS: Final = {
+    "position": "Particle center in pixels of the source micrograph; (0, 0) is the "
+    "center of the first stored pixel; x along columns, y along rows, in stored row "
+    "order (/micrographs/y_flipped records a flip relative to the file).",
+    "shift": "Angstrom, in image axes before rotation; center = position + shift.",
+    "pose": "Intrinsic ZYZ Euler angles (phi, theta, psi) in degrees, psi in-plane; "
+    "the rotation matrix is the transpose of scipy's "
+    "Rotation.from_euler('ZYZ', angles, degrees=True), as RELION's "
+    "Euler_angles2matrix.",
+    "ctf": "Defocus in Angstrom, underfocus positive, as U and V; U lies along the "
+    "astigmatism angle (degrees, from +x toward +y in array axes) and need not "
+    "exceed V; phase shift in degrees; B-factor envelope exp(-B s^2 / 4).",
+    "optics": "Voltage in kV, spherical aberration in mm, amplitude contrast as a "
+    "fraction, pixel size in Angstrom.",
+    "image": "Axes (row, column); the particle center is pixel N // 2 of a box of "
+    "size N; image/index is 0-based.",
+    "split, class": "0-based labels.",
+    "maps": "Grid index i is at micrograph pixel i * scale + translation, at pixel "
+    "centers.",
+}
 
 
 def check_readable(
@@ -105,6 +130,7 @@ class RootAttrs(BaseModel):
     spec_version: str = Field(default=str(SPEC_VERSION))
     writer: str = Field(default="emdata", min_length=1)
     writer_version: str = Field(default_factory=package_version, min_length=1)
+    conventions: str = Field(default_factory=lambda: json.dumps(CONVENTIONS))
 
     @field_validator("spec_version")
     @classmethod

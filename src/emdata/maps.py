@@ -25,10 +25,9 @@ from scipy.ndimage import maximum_filter
 from scipy.spatial import cKDTree
 
 from emdata.columns import ColumnGroup
-from emdata.conventions import GridConvention, PickConvention
-from emdata.conventions.vocabulary import Interpolation, ScoreKind
 from emdata.errors import SchemaError
 from emdata.io import atomic_h5, read_attrs, write_attrs, write_column
+from emdata.metadata import Interpolation, PickScore, ScoreKind
 from emdata.micrographs import MicrographRef
 from emdata.particles import ParticleSet
 from emdata.provenance import Operation, Provenance
@@ -85,23 +84,21 @@ class Grid(BaseModel):
 
     def to_attrs(self) -> dict[str, Any]:
         """Attributes of a fieldset group that describe its grid."""
-        convention = GridConvention(interpolation=self.interpolation)
         return {
             "grid_shape": list(self.shape),
             "grid_scale": list(self.scale),
             "grid_translation": list(self.translation),
-            **convention.to_attrs(),
+            "interpolation": self.interpolation.value,
         }
 
     @classmethod
     def from_attrs(cls, attrs: Mapping[str, Any]) -> Grid:
         """Parse the attributes written by :meth:`to_attrs`."""
-        convention = GridConvention.from_attrs(attrs)
         return cls(
             shape=attrs["grid_shape"],
             scale=attrs["grid_scale"],
             translation=attrs["grid_translation"],
-            interpolation=convention.interpolation,
+            interpolation=attrs["interpolation"],
         )
 
 
@@ -331,7 +328,7 @@ class MicrographMaps:
                 suppressed[tree.query_ball_point(points[i], radius)] = True
 
         n = len(keep)
-        pick_convention = PickConvention(
+        score = PickScore(
             score_kind=meta.score_kind, higher_is_better=meta.higher_is_better
         )
         operation = Operation(
@@ -352,7 +349,7 @@ class MicrographMaps:
                 ),
                 ColumnGroup.create("position", {"x": x[keep], "y": y[keep]}),
                 ColumnGroup.create(
-                    "pick", {"score": sign * scores[rows, cols][keep]}, pick_convention
+                    "pick", {"score": sign * scores[rows, cols][keep]}, score
                 ),
             ],
             ids=np.arange(n, dtype=np.uint64),

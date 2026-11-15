@@ -19,9 +19,8 @@ from emdata import (
     StackShape,
     write_file,
 )
-from emdata.conventions import MicrographsConvention, PickConvention
-from emdata.conventions.vocabulary import ChecksumAlgorithm, ScoreKind
 from emdata.errors import MissingGroupError, SchemaError
+from emdata.metadata import ChecksumAlgorithm, MicrographsMeta, PickScore, ScoreKind
 from emdata.provenance import Provenance
 from emdata.schema import MICROGRAPHS
 
@@ -77,9 +76,7 @@ def test_ref_table_round_trip() -> None:
         MIC.model_copy(update={"name": "mic_0043", "path": None, "y_flipped": True}),
     ]
     table = MicrographRef.to_table(refs)
-    assert table.convention == MicrographsConvention(
-        checksum_algorithm=ChecksumAlgorithm.NONE
-    )
+    assert table.meta == MicrographsMeta(checksum_algorithm=ChecksumAlgorithm.NONE)
     assert MicrographRef.from_table(table) == refs
 
 
@@ -143,7 +140,7 @@ def test_binned_grid_lands_on_bin_centers() -> None:
 def test_grid_attrs_round_trip() -> None:
     grid = Grid(shape=(5, 6), scale=(8, 8), translation=(3.5, 3.5))
     assert Grid.from_attrs(grid.to_attrs()) == grid
-    assert grid.to_attrs()["convention"] == "grid"
+    assert grid.to_attrs()["interpolation"] == "nearest"
 
 
 @pytest.mark.parametrize(
@@ -304,7 +301,7 @@ def test_pick_peaks_on_the_valid_grid() -> None:
     np.testing.assert_array_equal(picks.position["y"], [44.0, 14.0])
     np.testing.assert_array_equal(picks.position["x"], [54.0, 24.0])
     np.testing.assert_array_equal(picks.pick["score"], [12.0, 9.0])
-    assert picks.pick.convention == PickConvention(
+    assert picks.pick.meta == PickScore(
         score_kind=ScoreKind.Z_SCORE, higher_is_better=True
     )
     assert MicrographRef.from_table(picks.table("micrographs")) == [MIC]

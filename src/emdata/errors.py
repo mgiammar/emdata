@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 __all__ = [
-    "ConventionError",
     "EmdataError",
     "MissingGroupError",
     "SchemaError",
@@ -17,10 +16,6 @@ class EmdataError(Exception):
 
 class SpecVersionError(EmdataError):
     """A file was written under a specification this version cannot read."""
-
-
-class ConventionError(EmdataError, ValueError):
-    """A convention descriptor is missing, unknown or not canonical where required."""
 
 
 class SchemaError(EmdataError, ValueError):

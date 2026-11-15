@@ -288,7 +288,7 @@ class ParticleSet:
         )
 
     def concat(self, *others: ParticleSet, renumber_ids: bool = False) -> ParticleSet:
-        """Concatenate particle sets with the same groups, columns and conventions.
+        """Concatenate particle sets with the same groups, columns and metadata.
 
         Root tables are concatenated and deduplicated (micrographs by identity, see
         :meth:`MicrographRef.matches`; optics by identical rows), and the indices
@@ -498,8 +498,8 @@ def _check_compatible(sets: Sequence[ParticleSet]) -> None:
         for a, b in pairs:
             if list(a.columns) != list(b.columns):
                 raise SchemaError(f"columns of {a.name!r} differ")
-            if a.convention != b.convention:
-                raise SchemaError(f"conventions of {a.name!r} differ")
+            if a.meta != b.meta:
+                raise SchemaError(f"metadata of {a.name!r} differ")
 
 
 Merged = tuple[ColumnGroup, list[npt.NDArray[np.intp]]]

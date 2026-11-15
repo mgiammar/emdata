@@ -7,6 +7,7 @@ from emdata.file import EMFile, write_file
 from emdata.images import extract, write_stacks
 from emdata.io import Categorical
 from emdata.maps import Field, FieldMeta, FieldRole, FieldSet, Grid, MicrographMaps
+from emdata.metadata import ImageState, MicrographsMeta, PickScore, TemplateMatchScore
 from emdata.micrographs import MicrographRef
 from emdata.particles import ParticleSet, StackShape
 from emdata.spec import SPEC_NAME, SPEC_VERSION, package_version
@@ -23,10 +24,14 @@ __all__ = [
     "FieldRole",
     "FieldSet",
     "Grid",
+    "ImageState",
     "MicrographMaps",
     "MicrographRef",
+    "MicrographsMeta",
     "ParticleSet",
+    "PickScore",
     "StackShape",
+    "TemplateMatchScore",
     "__version__",
     "extract",
     "write_file",

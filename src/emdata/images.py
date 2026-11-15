@@ -1,8 +1,8 @@
 """Particle images: read embedded or MRC-referenced images, extract boxes, write stacks.
 
-Boxes follow the canonical image convention: ``(row, column)`` axes with the particle
-at pixel ``N // 2``. Relative paths in ``image/path`` and ``/micrographs`` are resolved
-against ``root`` (default: the working directory).
+Boxes follow the specification's image conventions: ``(row, column)`` axes with the
+particle at pixel ``N // 2``. Relative paths in ``image/path`` and ``/micrographs``
+are resolved against ``root`` (default: the working directory).
 """
 
 from __future__ import annotations
@@ -18,15 +18,9 @@ import numpy as np
 import numpy.typing as npt
 
 from emdata.columns import ColumnGroup
-from emdata.conventions import ImageConvention
-from emdata.conventions.vocabulary import (
-    Contrast,
-    CtfApplied,
-    Normalization,
-    Tristate,
-)
 from emdata.errors import MissingGroupError, SchemaError
 from emdata.io import Rows, atomic_path, row_indices
+from emdata.metadata import Contrast, CtfApplied, ImageState, Normalization, Tristate
 from emdata.micrographs import MicrographRef
 from emdata.particles import ParticleSet
 from emdata.provenance import Operation
@@ -38,12 +32,13 @@ Padding = Literal["reflect", "symmetric", "edge", "mean", "constant"]
 
 # Raw micrograph pixels. NOTE: extraction does not normalize; background
 # normalization, whitening and other preprocessing may be added as options later.
-RAW_MICROGRAPH = ImageConvention(
+RAW_MICROGRAPH = ImageState(
     contrast=Contrast.DARK_PARTICLES,
     normalization=Normalization.NONE,
     ctf_applied=CtfApplied.NONE,
     whitened=Tristate.FALSE,
     dose_weighted=Tristate.UNKNOWN,
+    assumed=True,
 )
 _STACK = "particles"  # stack name for particles without a source micrograph
 
@@ -86,7 +81,7 @@ def extract(
     padding: Padding = "reflect",
     fill: float = 0.0,
     recenter: bool = False,
-    image: ImageConvention | None = None,
+    image: ImageState | None = None,
 ) -> ParticleSet:
     """Cut a square box around each particle from its micrograph.
 
@@ -179,7 +174,6 @@ def extract(
             particles, pixel_sizes, box_size
         )
 
-    assumed = image is None
     groups["image"] = ColumnGroup.create("image", {}, image or RAW_MICROGRAPH)
     tables["micrographs"] = MicrographRef.to_table(refs)
     arrays = {k: v for k, v in particles.arrays.items() if k != "image"}
@@ -191,7 +185,6 @@ def extract(
             "padding": padding,
             "n_padded": n_padded,
             "recenter": recenter,
-            "image_state_assumed": assumed,
         },
     )
 
@@ -254,10 +247,10 @@ def write_stacks(
         paths[here] = str(path)
         numbers[here] = np.arange(len(here))
 
-    convention = particles.image.convention if particles.has("image") else None
+    state = particles.image.meta if particles.has("image") else None
     groups = dict(particles.groups)
     groups["image"] = ColumnGroup.create(
-        "image", {"path": paths, "index": numbers}, convention
+        "image", {"path": paths, "index": numbers}, state
     )
     operation = Operation(name="write_stacks", parameters={"directory": str(directory)})
 
@@ -407,7 +400,7 @@ def _extracted_optics(
     }
     columns["pixel_size"] = np.asarray([k[1] for k in unique])
     columns["image_size"] = np.full(len(unique), box_size, dtype=np.int64)
-    table = ColumnGroup.create("optics", columns, old.convention, table=True)
+    table = ColumnGroup.create("optics", columns, table=True)
     group = _with_columns(
         particles.optics, {"group": np.asarray([lookup[k] for k in keys])}
     )

@@ -10,8 +10,7 @@ import starfile
 
 from conftest import Download
 from emdata import ColumnGroup, EMFile, MicrographRef, ParticleSet, StackShape
-from emdata.conventions import ImageConvention
-from emdata.conventions import vocabulary as v
+from emdata import metadata as v
 from emdata.converters import relion
 from emdata.errors import SchemaError
 from emdata.validate import validate
@@ -127,7 +126,7 @@ def test_read_relion5(relion5: Path) -> None:
         "ext.relion",
         "ext.relion_optics",
     }
-    # Conventions converted at the boundary.
+    # Converted to emdata's conventions.
     np.testing.assert_array_equal(particles.shift["x"], -star["rlnOriginXAngst"])
     np.testing.assert_array_equal(particles.shift["y"], -star["rlnOriginYAngst"])
     np.testing.assert_array_equal(
@@ -171,22 +170,21 @@ def test_relion5_micrographs_and_optics(relion5: Path) -> None:
 
 def test_relion5_assumed_image_state(relion5: Path) -> None:
     particles = relion.read(relion5)
-    assert particles.image.convention == ImageConvention(
+    assert particles.image.meta == v.ImageState(
         contrast=v.Contrast.DARK_PARTICLES,
         normalization=v.Normalization.BACKGROUND_MEAN0_STD1,
         normalization_diameter=0.75 * 448,
         ctf_applied=v.CtfApplied.NONE,  # rlnCtfDataAreCtfPremultiplied = 0
         whitened=v.Tristate.FALSE,
         dose_weighted=v.Tristate.UNKNOWN,
+        assumed=True,
     )
-    (operation,) = particles.provenance.history
-    assert operation.parameters["image_state_assumed"] is True
     (source,) = particles.provenance.sources
     assert source.checksum == f"sha256:{RELION5_SHA256}"
 
 
 def test_relion5_stated_image_state(relion5: Path) -> None:
-    stated = ImageConvention(
+    stated = v.ImageState(
         contrast=v.Contrast.BRIGHT_PARTICLES,
         normalization=v.Normalization.NONE,
         ctf_applied=v.CtfApplied.NONE,
@@ -194,8 +192,8 @@ def test_relion5_stated_image_state(relion5: Path) -> None:
         dose_weighted=v.Tristate.TRUE,
     )
     particles = relion.read(relion5, image=stated)
-    assert particles.image.convention == stated
-    assert particles.provenance.history[0].parameters["image_state_assumed"] is False
+    assert particles.image.meta == stated
+    assert not stated.assumed
 
 
 def test_relion5_known_micrographs(relion5: Path) -> None:
@@ -335,7 +333,7 @@ def test_embedded_images_cannot_be_written(tmp_path: Path) -> None:
     particles = relion.read(path)
     embedded = ParticleSet.create(
         [
-            ColumnGroup.create("image", {}, particles.image.convention),
+            ColumnGroup.create("image", {}, particles.image.meta),
             particles.optics,
         ],
         arrays={"image": np.zeros((1, 4, 4), np.float32)},
@@ -363,7 +361,7 @@ def test_read_micrographs(project: Path, name: str) -> None:
 
 def test_read_coordinates(project: Path) -> None:
     picks = relion.read_coordinates(
-        project / "AutoPick/job004/autopick.star", project_dir=project
+        project / "AutoPick/job004/autopick.star", root=project
     )
     original = blocks(
         project / "AutoPick/job004/Movies/20170629_00049_frameImage_autopick.star"
@@ -389,7 +387,7 @@ def test_read_coordinates_with_ctf(project: Path, tmp_path: Path) -> None:
     picks = relion.read_coordinates(
         project / "AutoPick/job004/autopick.star",
         ctf=project / "micrographs_ctf.star",
-        project_dir=project,
+        root=project,
     )
     micrographs = blocks(project / "micrographs_ctf.star")["micrographs"]
     row = micrographs[micrographs["rlnMicrographName"] == MICROGRAPH].iloc[0]
@@ -416,7 +414,7 @@ def test_write_coordinates_round_trip(
     picks = relion.read_coordinates(
         project / "AutoPick/job004/autopick.star",
         ctf=project / "micrographs_ctf.star",
-        project_dir=project,
+        root=project,
     )
     monkeypatch.chdir(project)  # RELION paths are relative to the project
     index = relion.write_coordinates(picks, "Import/job100")
@@ -438,7 +436,7 @@ def test_write_coordinates_round_trip(
         assert written[column].dtype == original[column].dtype
         np.testing.assert_array_equal(written[column], original[column])
 
-    again = relion.read_coordinates(project / index, project_dir=project)
+    again = relion.read_coordinates(project / index, root=project)
     np.testing.assert_array_equal(again.position["y"], picks.position["y"])
 
 
@@ -446,7 +444,7 @@ def test_picks_with_ctf_as_a_particle_file(project: Path, tmp_path: Path) -> Non
     picks = relion.read_coordinates(
         project / "AutoPick/job004/autopick.star",
         ctf=project / "micrographs_ctf.star",
-        project_dir=project,
+        root=project,
     )
     relion.write(picks, tmp_path / "picks.star")
     back = relion.read(tmp_path / "picks.star")
@@ -462,7 +460,7 @@ def test_micrograph_missing_from_ctf(project: Path) -> None:
         relion.read_coordinates(
             project / "AutoPick/job004/autopick.star",
             ctf=project / "few_ctf.star",
-            project_dir=project,
+            root=project,
         )
 
 
@@ -488,7 +486,7 @@ def test_unset_scores_are_not_mapped(tmp_path: Path) -> None:
         },
         tmp_path / "manualpick.star",
     )
-    picks = relion.read_coordinates(tmp_path / "manualpick.star", project_dir=tmp_path)
+    picks = relion.read_coordinates(tmp_path / "manualpick.star", root=tmp_path)
     assert not picks.has("pick")
     assert picks.group("ext.relion")["rlnAutopickFigureOfMerit"].tolist() == [
         -999.0,

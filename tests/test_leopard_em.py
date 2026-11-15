@@ -10,7 +10,7 @@ import pytest
 
 from conftest import Download
 from emdata import MicrographRef, ParticleSet
-from emdata.conventions import vocabulary as v
+from emdata import metadata as v
 from emdata.converters import leopard_em
 from emdata.errors import MissingGroupError, SchemaError
 from emdata.validate import validate
@@ -235,9 +235,9 @@ def test_hdf5_stack_with_images(tmp_path: Path) -> None:
     stack_hdf5(tmp_path / "stack.h5", small_table(), box=12, template=8)
     particles = leopard_em.read(tmp_path / "stack.h5")
     assert particles.arrays["image"].shape == (3, 12, 12)
-    convention = particles.image.convention
-    assert convention is not None
-    assert convention.model_dump()["whitened"] == v.Tristate.TRUE
+    state = particles.image.meta
+    assert isinstance(state, v.ImageState)
+    assert state.whitened is v.Tristate.TRUE
     np.testing.assert_array_equal(particles.position["x"], [4.0, 14.0, 24.0])
     assert particles.provenance.producer_version == "1.3.1"
 

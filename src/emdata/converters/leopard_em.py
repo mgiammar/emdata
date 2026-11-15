@@ -13,7 +13,7 @@ Leopard-EM conventions, from its v1.3.1 source and its torch dependencies:
 - ``pos_x``, ``pos_y`` index the valid cross-correlation grid: the top-left corner of
   the template. The particle center is ``pos + template // 2``.
 - Euler angles are ZYZ intrinsic in degrees, built with ``roma.euler_to_rotmat`` and
-  applied by ``torch-fourier-slice`` as RELION's are: the canonical angles.
+  applied by ``torch-fourier-slice`` as RELION's are: emdata's angles.
 - ``defocus_u`` lies along ``astigmatism_angle``, measured from +x toward +y
   (torch-ctf 0.6.0's code; its docstring says otherwise). Leopard-EM <= 1.3.1 uses
   ``|defocus_u - defocus_v|``, so its CTF puts the larger defocus along the angle
@@ -62,25 +62,20 @@ import numpy.typing as npt
 import pandas as pd
 
 from emdata.columns import Column, ColumnGroup
-from emdata.conventions import (
-    ImageConvention,
-    PositionConvention,
-    TemplateMatchConvention,
-)
-from emdata.conventions.vocabulary import (
-    Anchor,
-    Contrast,
-    CorrelationUnits,
-    CtfApplied,
-    Normalization,
-    ScoreKind,
-    Tristate,
-    ZScoreForm,
-)
-from emdata.convert import from_canonical, to_canonical
 from emdata.errors import SchemaError
 from emdata.io import Categorical, atomic_h5, atomic_path, read_attrs
 from emdata.maps import Field, FieldMeta, FieldSet, Grid, MicrographMaps
+from emdata.metadata import (
+    Contrast,
+    CorrelationUnits,
+    CtfApplied,
+    ImageState,
+    Normalization,
+    ScoreKind,
+    TemplateMatchScore,
+    Tristate,
+    ZScoreForm,
+)
 from emdata.micrographs import MicrographRef
 from emdata.particles import ParticleSet
 from emdata.provenance import Operation, Provenance, SourceFile
@@ -183,7 +178,7 @@ _COLUMN_ORDER: Final = (
     "phase_shift",
     "ctf_B_factor",
 )
-_TEMPLATE_MATCH: Final = TemplateMatchConvention(
+_TEMPLATE_MATCH: Final = TemplateMatchScore(
     score_kind=ScoreKind.MIP,
     higher_is_better=True,
     z_score_form=ZScoreForm.PER_PIXEL,
@@ -276,7 +271,7 @@ def read(
     arrays = {}
 
     if images is not None:
-        groups.append(ColumnGroup.create("image", {}, _image_convention(config)))
+        groups.append(ColumnGroup.create("image", {}, _image_state(config)))
         arrays["image"] = images
         config["extracted_box_size"] = list(images.shape[1:])
         _check_box_center(config["extracted_box_size"], template)
@@ -345,7 +340,6 @@ def write(
 
     if images is not None:
         config["extracted_box_size"] = list(images.shape[1:])
-        assert isinstance(particles.image.convention, ImageConvention)
 
     config.setdefault("extracted_box_size", config["original_template_size"])
 
@@ -471,9 +465,10 @@ def _template_shape(
 def _position_groups(
     star: Mapping[str, npt.NDArray[Any]], template: tuple[int, int]
 ) -> list[ColumnGroup]:
-    corner = PositionConvention(anchor=Anchor.TEMPLATE_CORNER, anchor_box_size=template)
-    columns, convention = to_canonical({"x": star["pos_x"], "y": star["pos_y"]}, corner)
-    groups = [ColumnGroup.create("position", columns, convention)]
+    # pos_x, pos_y mark the template's top-left corner; its center is at + size // 2.
+    h, w = template
+    center = {"x": star["pos_x"] + w // 2, "y": star["pos_y"] + h // 2}
+    groups = [ColumnGroup.create("position", center)]
 
     if "refined_pos_x" in star:
         pixel = star["pixel_size"]
@@ -541,7 +536,7 @@ def _micrographs(
     return rows, MicrographRef.to_table(refs)
 
 
-def _image_convention(config: Mapping[str, Any]) -> ImageConvention:
+def _image_state(config: Mapping[str, Any]) -> ImageState:
     """State of stored particle images, from the stack's pre-processing flags."""
     if config.get("local_normalization_applied"):
         normalization = Normalization.WHOLE_IMAGE
@@ -551,7 +546,7 @@ def _image_convention(config: Mapping[str, Any]) -> ImageConvention:
         normalization = Normalization.NONE
 
     whitened = any(config.get(f) for f in _FLAGS if "whitening" in f)
-    return ImageConvention(
+    return ImageState(
         contrast=Contrast.DARK_PARTICLES,
         normalization=normalization,
         ctf_applied=CtfApplied.NONE,
@@ -627,13 +622,9 @@ def _frame(particles: ParticleSet, template: tuple[int, int]) -> pd.DataFrame:
     detection = particles.template_match
     columns.update({r: detection[c] for c, r in _DETECTION.items() if c in detection})
 
-    corner = PositionConvention(anchor=Anchor.TEMPLATE_CORNER, anchor_box_size=template)
-    position = from_canonical(
-        {"x": particles.position["x"], "y": particles.position["y"]}, corner
-    )
     half = {"y": template[0] // 2, "x": template[1] // 2}
     for axis in ("x", "y"):
-        columns[f"pos_{axis}"] = _integral(position[axis])
+        columns[f"pos_{axis}"] = _integral(particles.position[axis] - half[axis])
         columns[f"pos_{axis}_img"] = columns[f"pos_{axis}"] + half[axis]
         columns[f"pos_{axis}_img_angstrom"] = columns[f"pos_{axis}_img"] * pixel
 

@@ -9,9 +9,9 @@ from typing import Any
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from emdata.conventions import Convention
 from emdata.errors import SchemaError
 from emdata.io.encoding import Categorical, ColumnValues
+from emdata.metadata import Metadata
 
 __all__ = [
     "EXTENSION_PREFIX",
@@ -131,7 +131,7 @@ class _ColumnContainer(_Frozen):
     description: str = Field(min_length=1)
     version: str = "0.1.0"
     columns: tuple[ColumnSpec, ...]
-    convention: type[Convention] | None = None
+    meta: type[Metadata] | None = None
 
     @model_validator(mode="after")
     def _unique_columns(self) -> _ColumnContainer:

@@ -5,18 +5,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 
-from emdata.conventions import (
-    ClassConvention,
-    CTFConvention,
-    ImageConvention,
-    MicrographsConvention,
-    OpticsConvention,
-    PickConvention,
-    PoseConvention,
-    PositionConvention,
-    ShiftConvention,
-    SplitConvention,
-    TemplateMatchConvention,
+from emdata.metadata import (
+    ImageState,
+    MicrographsMeta,
+    PickScore,
+    TemplateMatchScore,
 )
 from emdata.schema._base import (
     ColumnSpec,
@@ -75,8 +68,8 @@ _GROUPS = (
     GroupSpec(
         name="image",
         description="Storage location to each particle image. Either path + index into "
-        "existing stacks, or an embedded array at arrays/image; the descriptors "
-        "describe the images in both cases.",
+        "existing stacks, or an embedded array at arrays/image; the image state "
+        "describes the images in both cases.",
         columns=(
             _col(
                 "path",
@@ -93,7 +86,7 @@ _GROUPS = (
                 required=False,
             ),
         ),
-        convention=ImageConvention,
+        meta=ImageState,
     ),
     GroupSpec(
         name="source",
@@ -117,7 +110,6 @@ _GROUPS = (
                 required=False,
             ),
         ),
-        convention=PositionConvention,
         requires_groups=("source",),
     ),
     GroupSpec(
@@ -128,7 +120,6 @@ _GROUPS = (
             _col("x", F64, Unit.ANGSTROM, "Shift along image x before rotation."),
             _col("y", F64, Unit.ANGSTROM, "Shift along image y before rotation."),
         ),
-        convention=ShiftConvention,
         requires_groups=("optics",),
     ),
     GroupSpec(
@@ -139,7 +130,6 @@ _GROUPS = (
             _col("theta", F64, Unit.DEGREE, "Second Euler angle (RELION tilt)."),
             _col("psi", F64, Unit.DEGREE, "Third, in-plane Euler angle (RELION psi)."),
         ),
-        convention=PoseConvention,
     ),
     GroupSpec(
         name="ctf",
@@ -177,7 +167,6 @@ _GROUPS = (
             ),
             _col("scale", F64, Unit.DIMENSIONLESS, "CTF scale factor.", required=False),
         ),
-        convention=CTFConvention,
         requires_groups=("optics",),
     ),
     GroupSpec(
@@ -192,7 +181,6 @@ _GROUPS = (
         columns=(
             _col("half_set", DType.INT8, Unit.DIMENSIONLESS, "Half-set label, 0 or 1."),
         ),
-        convention=SplitConvention,
     ),
     GroupSpec(
         name="class",
@@ -207,7 +195,6 @@ _GROUPS = (
                 required=False,
             ),
         ),
-        convention=ClassConvention,
     ),
     GroupSpec(
         name="pick",
@@ -223,7 +210,7 @@ _GROUPS = (
                 "size", F64, Unit.ANGSTROM, "Picked particle diameter.", required=False
             ),
         ),
-        convention=PickConvention,
+        meta=PickScore,
     ),
     GroupSpec(
         name="template_match",
@@ -262,7 +249,7 @@ _GROUPS = (
                 required=False,
             ),
         ),
-        convention=TemplateMatchConvention,
+        meta=TemplateMatchScore,
     ),
 )
 
@@ -301,7 +288,6 @@ OPTICS = TableSpec(
             nullable=True,
         ),
     ),
-    convention=OpticsConvention,
 )
 
 MICROGRAPHS = TableSpec(
@@ -345,7 +331,7 @@ MICROGRAPHS = TableSpec(
             required=False,
         ),
     ),
-    convention=MicrographsConvention,
+    meta=MicrographsMeta,
 )
 
 TABLES: Mapping[str, TableSpec] = MappingProxyType(

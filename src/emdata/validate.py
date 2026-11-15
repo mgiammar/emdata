@@ -14,7 +14,6 @@ import numpy as np
 import pydantic
 
 from emdata.columns import ColumnGroup
-from emdata.conventions import parse_convention
 from emdata.errors import EmdataError
 from emdata.io import Encoding, column_length, encoding_of, read_attrs, read_column
 from emdata.maps import FieldSet, _read_micrograph_ref
@@ -165,7 +164,7 @@ class _Validator:
     ) -> None:
         """Check a group's descriptors and columns."""
         path, attrs = node.name, read_attrs(node)
-        self.check_convention(path, attrs, spec)
+        self.check_meta(path, attrs, spec)
 
         order = attrs.get("column-order")
         if isinstance(order, list) and sorted(map(str, order)) != sorted(node):
@@ -200,20 +199,12 @@ class _Validator:
                 path, f"columns differ in length {sorted(set(lengths.values()))}"
             )
 
-    def check_convention(
+    def check_meta(
         self, path: str, attrs: dict[str, Any], spec: GroupSpec | TableSpec | None
     ) -> None:
-        """Check descriptors: canonical in standard groups, parseable elsewhere."""
-        model = spec.convention if spec is not None else None
-        if model is None and "convention" not in attrs:
-            return
-        convention = self.attempt(path, parse_convention, attrs)
-        if convention is None or model is None:
-            return
-        if not isinstance(convention, model):
-            self.error(path, f"needs a {model.__name__} descriptor")
-        else:
-            self.attempt(path, convention.require_canonical)
+        """Check that a group's metadata attributes parse, if its schema has any."""
+        if spec is not None and spec.meta is not None:
+            self.attempt(path, spec.meta.from_attrs, attrs)
 
     def check_tables(self) -> None:
         for name, spec in TABLES.items():

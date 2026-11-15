@@ -4,13 +4,6 @@ import numpy as np
 import pydantic
 import pytest
 
-from emdata.conventions import (
-    CONVENTIONS,
-    CTFConvention,
-    PoseConvention,
-    PositionConvention,
-    ShiftConvention,
-)
 from emdata.schema import (
     MICROGRAPHS,
     OPTICS,
@@ -40,26 +33,18 @@ def test_dependencies_refer_to_known_groups_and_tables() -> None:
         assert set(spec.requires_tables) <= set(TABLES), spec.name
 
 
-def test_group_conventions_are_registered() -> None:
-    for spec in (*STANDARD_GROUPS.values(), *TABLES.values()):
-        if spec.convention is not None:
-            name = spec.convention.model_fields["convention"].default
-            assert CONVENTIONS[name] is spec.convention
-
-
 @pytest.mark.parametrize(
     ("group", "columns", "unit"),
     [
-        ("position", ("x", "y"), PositionConvention().units.value),
-        ("shift", ("x", "y"), ShiftConvention().units),
-        ("pose", ("phi", "theta", "psi"), PoseConvention().units.value),
-        ("ctf", ("defocus_u", "defocus_v"), CTFConvention().defocus_units.value),
-        ("ctf", ("astigmatism_angle",), CTFConvention().astigmatism_angle_units.value),
-        ("ctf", ("phase_shift",), CTFConvention().phase_shift_units.value),
-        ("template_match", ("phi", "theta", "psi"), PoseConvention().units.value),
+        ("position", ("x", "y"), "pixel"),
+        ("shift", ("x", "y"), "angstrom"),
+        ("pose", ("phi", "theta", "psi"), "degree"),
+        ("ctf", ("defocus_u", "defocus_v"), "angstrom"),
+        ("ctf", ("astigmatism_angle", "phase_shift"), "degree"),
+        ("template_match", ("phi", "theta", "psi"), "degree"),
     ],
 )
-def test_column_units_match_canonical_convention(
+def test_column_units_follow_the_conventions(
     group: str, columns: tuple[str, ...], unit: str
 ) -> None:
     spec = STANDARD_GROUPS[group]
@@ -67,8 +52,18 @@ def test_column_units_match_canonical_convention(
         assert spec.column(column).units.value == unit
 
 
-def test_pose_column_names_match_canonical_angles() -> None:
-    assert PoseConvention().angles == STANDARD_GROUPS["pose"].column_names
+def test_metadata_models_belong_to_their_groups() -> None:
+    with_meta = {
+        name: spec.meta.__name__
+        for name, spec in (*STANDARD_GROUPS.items(), *TABLES.items())
+        if spec.meta is not None
+    }
+    assert with_meta == {
+        "image": "ImageState",
+        "pick": "PickScore",
+        "template_match": "TemplateMatchScore",
+        "micrographs": "MicrographsMeta",
+    }
 
 
 def test_particle_id_is_uint64() -> None:

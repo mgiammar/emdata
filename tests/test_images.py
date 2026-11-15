@@ -8,10 +8,10 @@ import pytest
 import starfile
 
 from emdata import ColumnGroup, EMFile, ParticleSet, extract, write_stacks
-from emdata.conventions import vocabulary as v
 from emdata.converters import relion
 from emdata.errors import MissingGroupError, SchemaError
 from emdata.images import RAW_MICROGRAPH, Padding
+from emdata.metadata import Tristate
 from emdata.micrographs import MicrographRef
 
 PIXEL = 1.5
@@ -99,8 +99,8 @@ def test_box_center_pixel_is_the_particle(tmp_path: Path, box: int) -> None:
     )
     assert boxed.ids.tolist() == [10, 11, 12]
     assert not boxed.has("shift")  # integer positions: nothing to keep
-    assert boxed.image.convention == RAW_MICROGRAPH
-    assert boxed.provenance.history[-1].parameters["image_state_assumed"] is True
+    assert boxed.image.meta == RAW_MICROGRAPH
+    assert boxed.image.meta.assumed
 
 
 def test_optics_and_micrographs_are_updated(tmp_path: Path) -> None:
@@ -233,7 +233,9 @@ def test_relative_paths_resolve_against_root(
 
 
 def test_stated_image_state_and_existing_stacks_are_replaced(tmp_path: Path) -> None:
-    state = RAW_MICROGRAPH.model_copy(update={"dose_weighted": v.Tristate.TRUE})
+    state = RAW_MICROGRAPH.model_copy(
+        update={"dose_weighted": Tristate.TRUE, "assumed": False}
+    )
     stacked = write_stacks(
         extract(make_set(tmp_path, [10.0], [12.0]), 4, root=tmp_path), tmp_path / "s"
     )
@@ -241,8 +243,7 @@ def test_stated_image_state_and_existing_stacks_are_replaced(tmp_path: Path) -> 
 
     assert "path" not in boxed.image
     assert boxed.images().shape == (1, 6, 6)
-    assert boxed.image.convention == state
-    assert boxed.provenance.history[-1].parameters["image_state_assumed"] is False
+    assert boxed.image.meta == state
 
 
 # ---------------------------------------------------------------------------
@@ -262,7 +263,7 @@ def test_write_stacks_and_read_them_back(tmp_path: Path) -> None:
         str(tmp_path / "stacks" / f"{n}.mrcs") for n in ("mic_b", "mic_a") * 2
     ]
     assert stacked.image["index"].tolist() == [0, 0, 1, 1]
-    assert stacked.image.convention == boxed.image.convention
+    assert stacked.image.meta == boxed.image.meta
     np.testing.assert_array_equal(stacked.images(), boxed.images())
     np.testing.assert_array_equal(stacked.images([3, 0]), boxed.images()[[3, 0]])
 

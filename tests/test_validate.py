@@ -20,8 +20,8 @@ from emdata import (
     write_file,
 )
 from emdata.__main__ import main
-from emdata.conventions.vocabulary import ScoreKind
 from emdata.io import write_column
+from emdata.metadata import PickScore, ScoreKind
 from emdata.provenance import Provenance
 from emdata.validate import Report, Severity, validate
 
@@ -51,6 +51,11 @@ def particles() -> ParticleSet:
                 },
             ),
             ColumnGroup.create("optics", {"group": [0] * 5}),
+            ColumnGroup.create(
+                "pick",
+                {"score": [0.9, 0.8, 0.7, 0.6, 0.5]},
+                PickScore(score_kind=ScoreKind.NCC, higher_is_better=True),
+            ),
             ColumnGroup.create("ext.leopard_em", {"zeta": [5, 4, 3, 2, 1]}),
         ],
         ids=[100, 101, 102, 103, 104],
@@ -179,24 +184,16 @@ def replace_column(
     ("mutate", "where", "text"),
     [
         pytest.param(
-            lambda f: f["particles/pose"].attrs.__setitem__("units", "radian"),
-            "/particles/pose",
-            "units = 'radian' (canonical: 'degree')",
-            id="non-canonical descriptor",
+            lambda f: f["particles/pick"].attrs.__setitem__("score_kind", "vibes"),
+            "/particles/pick",
+            "score_kind: Input should be",
+            id="invalid metadata",
         ),
         pytest.param(
-            lambda f: f["particles/ctf"].attrs.__delitem__("convention"),
-            "/particles/ctf",
-            "no 'convention' descriptor",
-            id="missing descriptors",
-        ),
-        pytest.param(
-            lambda f: f["particles/ext.leopard_em"].attrs.__setitem__(
-                "convention", "nonsense"
-            ),
-            "/particles/ext.leopard_em",
-            "unknown convention 'nonsense'",
-            id="undeclared extension convention",
+            lambda f: f["particles/pick"].attrs.__delitem__("higher_is_better"),
+            "/particles/pick",
+            "higher_is_better: Field required",
+            id="missing metadata",
         ),
         pytest.param(
             lambda f: f["particles/position"].__delitem__("x"),
@@ -284,12 +281,12 @@ def test_particle_problems(
 
 def test_every_problem_is_reported(path: Path) -> None:
     def mutate(f: h5py.File) -> None:
-        f["particles/pose"].attrs["units"] = "radian"
+        f["particles/pick"].attrs["score_kind"] = "vibes"
         del f["particles/position/x"]
         f["particles/id"][1] = 100
 
     paths = {p for p, _ in messages(corrupted(path, mutate))}
-    assert paths == {"/particles/pose", "/particles/position", "/particles/id"}
+    assert paths == {"/particles/pick", "/particles/position", "/particles/id"}
 
 
 def test_column_order_mismatch_is_a_warning(path: Path) -> None:
@@ -405,8 +402,8 @@ def test_command_line(path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert capsys.readouterr().out.strip() == f"{path}: valid"
 
     with h5py.File(path, "r+") as f:
-        f["particles/pose"].attrs["units"] = "radian"
+        f["particles/pick"].attrs["score_kind"] = "vibes"
     assert main(["validate", str(path)]) == 1
     out = capsys.readouterr().out
     assert "1 errors, 0 warnings" in out
-    assert "error: /particles/pose:" in out
+    assert "error: /particles/pick:" in out

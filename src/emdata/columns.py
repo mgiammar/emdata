@@ -12,8 +12,7 @@ import h5py
 import numpy as np
 import numpy.typing as npt
 
-from emdata.conventions import Convention, parse_convention
-from emdata.errors import ConventionError, SchemaError
+from emdata.errors import SchemaError
 from emdata.io import (
     Categorical,
     ColumnValues,
@@ -27,6 +26,7 @@ from emdata.io import (
     write_attrs,
     write_column,
 )
+from emdata.metadata import Metadata
 from emdata.schema import (
     STANDARD_GROUPS,
     TABLES,
@@ -159,16 +159,15 @@ class Column:
 
 @dataclass(frozen=True, eq=False)
 class ColumnGroup:
-    """A named set of equal-length columns with a convention descriptor.
+    """A named set of equal-length columns, with metadata if its schema has any.
 
-    Standard particle groups and root tables are checked against their schema and
-    must hold the canonical convention. Extension groups (``ext.<namespace>``)
-    may hold any columns and any declared convention.
+    Standard particle groups and root tables are checked against their schema.
+    Extension groups (``ext.<namespace>``) may hold any columns and no metadata.
     """
 
     name: str
     columns: Mapping[str, Column]
-    convention: Convention | None = None
+    meta: Metadata | None = None
     spec: GroupSpec | TableSpec | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
@@ -182,18 +181,18 @@ class ColumnGroup:
         missing = [c for c in self.spec.required_columns if c not in self.columns]
         if missing:
             raise SchemaError(f"group {self.name!r} is missing columns {missing}")
-        model = self.spec.convention
-        if model is not None:
-            if not isinstance(self.convention, model):
-                raise ConventionError(f"group {self.name!r} needs a {model.__name__}")
-            self.convention.require_canonical(self.name)
+        model = self.spec.meta
+        if model is not None and not isinstance(self.meta, model):
+            raise SchemaError(f"group {self.name!r} needs a {model.__name__}")
+        if model is None and self.meta is not None:
+            raise SchemaError(f"group {self.name!r} has no metadata")
 
     @classmethod
     def create(
         cls,
         name: str,
         columns: Mapping[str, Any],
-        convention: Convention | None = None,
+        meta: Metadata | None = None,
         *,
         table: bool = False,
     ) -> ColumnGroup:
@@ -207,8 +206,9 @@ class ColumnGroup:
         columns
             Column values by name. Standard columns are cast to their schema dtype
             and get their units and description; unknown columns are rejected.
-        convention
-            Descriptor. Defaults to the canonical one when it has no declared fields.
+        meta
+            Metadata, for groups whose schema has it; defaults to the model's
+            defaults when every field has one.
         table
             Whether ``name`` is a root table (``optics``, ``micrographs``).
         """
@@ -217,9 +217,9 @@ class ColumnGroup:
             if table or not is_extension_name(name):
                 kind = "table" if table else "standard group or ext.<namespace>"
                 raise SchemaError(f"{name!r} is not a {kind}")
-            return cls(
-                name, {k: Column.from_values(v) for k, v in columns.items()}, convention
-            )
+            if meta is not None:
+                raise SchemaError(f"extension group {name!r} has no metadata")
+            return cls(name, {k: Column.from_values(v) for k, v in columns.items()})
 
         unknown = sorted(set(columns) - set(spec.column_names))
         if unknown:
@@ -231,16 +231,14 @@ class ColumnGroup:
             for c in spec.columns  # schema order
             if c.name in columns
         }
-        if convention is None and spec.convention is not None:
+        if meta is None and spec.meta is not None:
             try:
-                convention = spec.convention.model_validate({})
+                meta = spec.meta.model_validate({})
             except ValueError:
-                needed = ", ".join(sorted(spec.convention.declared_fields()))
-                raise ConventionError(
-                    f"group {name!r} needs an explicit "
-                    f"{spec.convention.__name__} stating {needed}"
+                raise SchemaError(
+                    f"group {name!r} needs its {spec.meta.__name__}"
                 ) from None
-        return cls(name, built, convention, spec)
+        return cls(name, built, meta, spec)
 
     @classmethod
     def from_node(
@@ -250,10 +248,9 @@ class ColumnGroup:
         attrs = read_attrs(node)
         order = [str(c) for c in attrs.get("column-order", [])]  # type: ignore[union-attr]
         order += sorted(set(node) - set(order))
-        convention = parse_convention(attrs) if "convention" in attrs else None
-        return cls(
-            name, {c: Column.from_node(node[c]) for c in order}, convention, spec
-        )
+        model = None if spec is None else spec.meta
+        meta = None if model is None else model.from_attrs(attrs)
+        return cls(name, {c: Column.from_node(node[c]) for c in order}, meta, spec)
 
     def write(
         self, parent: h5py.Group, dataset_options: Mapping[str, Any] | None = None
@@ -263,8 +260,8 @@ class ColumnGroup:
         attrs: dict[str, Any] = {"column-order": list(self.columns)}
         if self.spec is not None:
             attrs["version"] = self.spec.version
-        if self.convention is not None:
-            attrs.update(self.convention.to_attrs())
+        if self.meta is not None:
+            attrs.update(self.meta.to_attrs())
         write_attrs(node, attrs)
         for name, column in self.columns.items():
             column.write(node, name, dataset_options)

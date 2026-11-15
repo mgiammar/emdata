@@ -17,9 +17,8 @@ from pydantic import (
 )
 
 from emdata.columns import ColumnGroup
-from emdata.conventions import MicrographsConvention
-from emdata.conventions.vocabulary import ChecksumAlgorithm
 from emdata.io import to_list
+from emdata.metadata import ChecksumAlgorithm, MicrographsMeta
 
 __all__ = ["MicrographRef"]
 
@@ -105,7 +104,7 @@ class MicrographRef(BaseModel):
                 "checksum": nullable([r.checksum for r in refs], ""),
                 "y_flipped": [r.y_flipped for r in refs],
             },
-            MicrographsConvention(
+            MicrographsMeta(
                 checksum_algorithm=algorithms.pop() if refs else ChecksumAlgorithm.NONE
             ),
             table=True,
@@ -114,7 +113,7 @@ class MicrographRef(BaseModel):
     @classmethod
     def from_table(cls, table: ColumnGroup) -> list[MicrographRef]:
         """Read every row of a ``/micrographs`` table."""
-        assert isinstance(table.convention, MicrographsConvention)
+        assert isinstance(table.meta, MicrographsMeta)
         columns = {
             name: to_list(column.values) for name, column in table.columns.items()
         }
@@ -127,7 +126,7 @@ class MicrographRef(BaseModel):
 
         return [
             cls(
-                checksum_algorithm=table.convention.checksum_algorithm,
+                checksum_algorithm=table.meta.checksum_algorithm,
                 **{f: columns[f][i] for f in fields if known(columns[f][i])},
             )
             for i in range(table.n or 0)
