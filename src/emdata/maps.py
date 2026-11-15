@@ -211,6 +211,53 @@ class FieldSet:
         out.flat[np.asarray(self.index[()])] = f.values
         return out
 
+    def write_into(
+        self,
+        parent: h5py.Group,
+        name: str,
+        dataset_options: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Write as the subgroup ``name`` of ``parent``."""
+        node = parent.create_group(name)
+        attrs = {
+            "support": self.support,
+            "column-order": list(self.fields),
+            **self.grid.to_attrs(),
+        }
+        if self.producer is not None:
+            attrs["producer"] = self.producer
+        write_attrs(node, attrs)
+        if self.index is not None:
+            _write_array(node, "index", self.index, dataset_options)
+        for field_name, f in self.fields.items():
+            _write_array(node, field_name, f.data, dataset_options)
+            write_attrs(
+                node[field_name], f.meta.model_dump(mode="json", exclude_none=True)
+            )
+
+    @classmethod
+    def read_from(cls, node: h5py.Group) -> FieldSet:
+        """Read a fieldset written by :meth:`write_into`; data stays lazy."""
+        attrs = read_attrs(node)
+        order = [str(c) for c in attrs.get("column-order", [])]  # type: ignore[union-attr]
+        index = node.get("index")
+        if (attrs.get("support") == "sparse") != (index is not None):
+            raise SchemaError(f"support {attrs.get('support')!r} disagrees with index")
+        fields = {
+            f: Field(
+                node[f],
+                FieldMeta.model_validate(_known(FieldMeta, read_attrs(node[f]))),
+            )
+            for f in order
+        }
+        producer = attrs.get("producer")
+        return cls(
+            grid=Grid.from_attrs(attrs),
+            fields=fields,
+            index=index,
+            producer=None if producer is None else str(producer),
+        )
+
 
 @dataclass(frozen=True, eq=False)
 class MicrographMaps:
@@ -336,22 +383,7 @@ class MicrographMaps:
         )
         fieldsets = entry.create_group("fieldsets")
         for name, fs in self.fieldsets.items():
-            node = fieldsets.create_group(name)
-            attrs = {
-                "support": fs.support,
-                "column-order": list(fs.fields),
-                **fs.grid.to_attrs(),
-            }
-            if fs.producer is not None:
-                attrs["producer"] = fs.producer
-            write_attrs(node, attrs)
-            if fs.index is not None:
-                _write_array(node, "index", fs.index, dataset_options)
-            for field_name, f in fs.fields.items():
-                _write_array(node, field_name, f.data, dataset_options)
-                write_attrs(
-                    node[field_name], f.meta.model_dump(mode="json", exclude_none=True)
-                )
+            fs.write_into(fieldsets, name, dataset_options)
         write_attrs(entry.create_group("scalars"), self.scalars)
         entry.create_dataset(
             "provenance", data=self.provenance.model_dump_json(), dtype=_STR
@@ -360,27 +392,10 @@ class MicrographMaps:
     @classmethod
     def read_from(cls, entry: h5py.Group) -> MicrographMaps:
         """Read a ``/maps/<name>`` entry; field data stays lazy."""
-        attrs = read_attrs(entry)
-        if attrs.get("kind") != "micrograph_maps":
-            raise SchemaError(f"{entry.name} is not a micrograph maps entry")
-        micrograph = MicrographRef.model_validate(_known(MicrographRef, attrs))
-        fieldsets = {}
-        for name, node in entry["fieldsets"].items():
-            fs_attrs = read_attrs(node)
-            order = [str(c) for c in fs_attrs.get("column-order", [])]  # type: ignore[union-attr]
-            fields = {
-                f: Field(
-                    node[f],
-                    FieldMeta.model_validate(_known(FieldMeta, read_attrs(node[f]))),
-                )
-                for f in order
-            }
-            fieldsets[name] = FieldSet(
-                grid=Grid.from_attrs(fs_attrs),
-                fields=fields,
-                index=node.get("index"),
-                producer=str(fs_attrs["producer"]) if "producer" in fs_attrs else None,
-            )
+        micrograph = _read_micrograph_ref(entry)
+        fieldsets = {
+            name: FieldSet.read_from(node) for name, node in entry["fieldsets"].items()
+        }
         provenance = Provenance.model_validate_json(entry["provenance"].asstr()[()])
         return cls(micrograph, fieldsets, read_attrs(entry["scalars"]), provenance)
 
@@ -416,6 +431,14 @@ def _write_array(
         write_column(
             parent, name, np.asarray(data[()]), dataset_options=dataset_options
         )
+
+
+def _read_micrograph_ref(entry: h5py.Group) -> MicrographRef:
+    """Check that ``entry`` is a maps entry and read its micrograph reference."""
+    attrs = read_attrs(entry)
+    if attrs.get("kind") != "micrograph_maps":
+        raise SchemaError(f"{entry.name} is not a micrograph maps entry")
+    return MicrographRef.model_validate(_known(MicrographRef, attrs))
 
 
 def _known(model: type[BaseModel], attrs: Mapping[str, Any]) -> dict[str, Any]:

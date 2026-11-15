@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import os
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Self, overload
@@ -102,15 +102,11 @@ class ParticleSet:
             if TABLES.get(key) is not table.spec:
                 raise SchemaError(f"{key!r} is not a root table")
 
-        known = [g for g in self.groups if g in STANDARD_GROUPS or is_extension_name(g)]
-        problems = missing_dependencies(known, self.tables)
-        if "image" in self.groups:
-            image = self.groups["image"]
-            has_path, has_index = "path" in image, "index" in image
-            if has_path != has_index:
-                problems.append("image needs both path and index, or neither")
-            elif not has_path and "image" not in self.arrays:
-                problems.append("image without path and index needs arrays['image']")
+        problems = _layout_problems(
+            {k: list(g.columns) for k, g in self.groups.items()},
+            self.arrays,
+            self.tables,
+        )
         if problems:
             raise SchemaError("; ".join(problems))
 
@@ -165,22 +161,27 @@ class ParticleSet:
             tables={t.name: t for t in tables},
             provenance=provenance or Provenance(),
         )
-        particles._check_table_references()
+        problems = particles._reference_problems()
+        if problems:
+            raise SchemaError("; ".join(problems))
         return particles
 
-    def _check_table_references(self) -> None:
+    def _reference_problems(self) -> list[str]:
+        """Describe duplicate micrograph names and row references out of range."""
+        problems = []
         if "micrographs" in self.tables:
             names = self.tables["micrographs"]["name"]
             if len(set(names.tolist())) != len(names):
-                raise SchemaError("micrograph names must be unique")
+                problems.append("micrograph names must be unique")
         for (group, column), table in _TABLE_REFERENCES.items():
-            if group in self.groups:
+            if group in self.groups and table in self.tables:
                 rows = np.asarray(self.groups[group][column])
                 size = self.tables[table].n or 0
                 if rows.size and (rows.min() < 0 or rows.max() >= size):
-                    raise SchemaError(
+                    problems.append(
                         f"{group}/{column} must index rows of /{table} (0..{size - 1})"
                     )
+        return problems
 
     # ------------------------------------------------------------------
     # Access
@@ -424,6 +425,31 @@ class ParticleSet:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _layout_problems(
+    groups: Mapping[str, Collection[str]],
+    arrays: Collection[str],
+    tables: Collection[str],
+) -> list[str]:
+    """Describe groups, tables and arrays that a particle set lacks.
+
+    Parameters
+    ----------
+    groups
+        Column names of each group present, by group name.
+    arrays, tables
+        Names of the arrays and root tables present.
+    """
+    known = [g for g in groups if g in STANDARD_GROUPS or is_extension_name(g)]
+    problems = missing_dependencies(known, tables)
+    if "image" in groups:
+        has_path, has_index = "path" in groups["image"], "index" in groups["image"]
+        if has_path != has_index:
+            problems.append("image needs both path and index, or neither")
+        elif not has_path and "image" not in arrays:
+            problems.append("image without path and index needs arrays['image']")
+    return problems
 
 
 def _group_order(name: str) -> tuple[int, str]:

@@ -8,19 +8,12 @@ from types import TracebackType
 from typing import Any, Self
 
 import h5py
-import pydantic
 
-from emdata.errors import SpecVersionError
-from emdata.io import atomic_h5, read_attrs
+from emdata.io import atomic_h5
 from emdata.maps import MicrographMaps, read_maps, write_maps
 from emdata.particles import ParticleSet
-from emdata.spec import (
-    SPEC_NAME,
-    RootAttrs,
-    SpecVersion,
-    check_readable,
-    write_root_attrs,
-)
+from emdata.spec import SpecVersion, read_root_attrs, write_root_attrs
+from emdata.validate import Report, validate
 
 __all__ = ["EMFile", "write_file"]
 
@@ -36,17 +29,7 @@ class EMFile:
     """
 
     def __init__(self, file: h5py.File) -> None:
-        attrs = read_attrs(file)
-        if attrs.get("spec") != SPEC_NAME:
-            raise SpecVersionError(f"{file.filename} is not an emdata file")
-        known = {k: v for k, v in attrs.items() if k in RootAttrs.model_fields}
-        try:
-            self.root = RootAttrs.model_validate(known)
-        except pydantic.ValidationError as error:
-            raise SpecVersionError(
-                f"{file.filename} is not an emdata file: {error}"
-            ) from None
-        check_readable(self.root.spec_version)
+        self.root = read_root_attrs(file)
         self._file = file
 
     @classmethod
@@ -81,6 +64,10 @@ class EMFile:
     def maps(self) -> dict[str, MicrographMaps]:
         """Return the file's micrograph maps by micrograph name; data stays lazy."""
         return read_maps(self._file)
+
+    def validate(self) -> Report:
+        """Report every problem in the file; see :func:`emdata.validate.validate`."""
+        return validate(self._file)
 
     def close(self) -> None:
         """Close the file; lazy columns not yet read become unreadable."""

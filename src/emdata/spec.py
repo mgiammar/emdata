@@ -8,10 +8,10 @@ from importlib.metadata import version as _dist_version
 from typing import Final, Literal, NamedTuple, Self
 
 import h5py
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from emdata.errors import SpecVersionError
-from emdata.io.attrs import write_attrs
+from emdata.io.attrs import read_attrs, write_attrs
 
 __all__ = [
     "SPEC_NAME",
@@ -124,3 +124,25 @@ class RootAttrs(BaseModel):
 def write_root_attrs(file: h5py.File) -> None:
     """Mark an open HDF5 file as an emdata file written by this package."""
     write_attrs(file, RootAttrs().model_dump())
+
+
+def read_root_attrs(file: h5py.File) -> RootAttrs:
+    """Read the root attributes of an open file and check that this package can read it.
+
+    Raises
+    ------
+    SpecVersionError
+        If the file is not an emdata file or was written under a newer major version.
+    """
+    attrs = read_attrs(file)
+    if attrs.get("spec") != SPEC_NAME:
+        raise SpecVersionError(f"{file.filename} is not an emdata file")
+    known = {k: v for k, v in attrs.items() if k in RootAttrs.model_fields}
+    try:
+        root = RootAttrs.model_validate(known)
+    except ValidationError as error:
+        raise SpecVersionError(
+            f"{file.filename} is not an emdata file: {error}"
+        ) from None
+    check_readable(root.version)
+    return root
