@@ -1,0 +1,81 @@
+[project]
+name = "emdata"
+version = "0.1.0.dev0"
+description = "Self-describing HDF5 particle sets and micrograph maps for cryo-EM with converters."
+readme = "README.md"
+authors = [
+    { name = "Matthew Giammar", email = "mdgiammar@gmail.com" }
+]
+requires-python = ">=3.11"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+    "Typing :: Typed",
+]
+dependencies = [
+    "h5py>=3.10",
+    "numpy>=1.26",
+    "pydantic>=2.7",
+    "scipy>=1.17",
+]
+
+[project.optional-dependencies]
+pandas = ["pandas>=2.1"]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.8",
+    "scipy-stubs>=1.17.1.5",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.24,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+xfail_strict = true
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+src = ["src", "tests"]
+# Never reformat code blocks inside Markdown (the design documents).
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "B", "UP", "N", "SIM", "C4", "RUF", "PT", "NPY", "PL", "D",
+]
+ignore = [
+    "D105",    # magic methods need no docstring
+    "D107",    # __init__ documented on the class
+    "PLR0913", # descriptor models legitimately take many arguments
+    "PLR2004", # magic values in comparisons are fine for small constants
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "PLR2004"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["h5py", "h5py.*"]
+ignore_missing_imports = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
