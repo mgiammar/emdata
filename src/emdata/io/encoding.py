@@ -31,9 +31,11 @@ __all__ = [
     "Encoding",
     "Rows",
     "column_length",
+    "concat_values",
     "encoding_for",
     "encoding_of",
     "read_column",
+    "row_indices",
     "write_column",
 ]
 
@@ -122,6 +124,21 @@ class Categorical:
         out[~present] = None
         return out
 
+    def take(self, indices: npt.ArrayLike, axis: int = 0) -> Categorical:
+        """Select rows, with the signature of ``numpy.ndarray.take``."""
+        codes = np.take(self.codes, np.asarray(indices, dtype=np.intp), axis=axis)
+        return Categorical(codes, self.categories, self.ordered)
+
+    @classmethod
+    def concat(cls, parts: Sequence[Categorical]) -> Categorical:
+        """Concatenate unordered categoricals; categories become the sorted union."""
+        if any(p.ordered for p in parts):
+            raise SchemaError("concatenating ordered categoricals is not supported")
+        categories = np.unique(np.concatenate([p.categories for p in parts]))
+        return cls.from_values(
+            np.concatenate([p.to_values() for p in parts]), categories
+        )
+
     def __len__(self) -> int:
         return len(self.codes)
 
@@ -138,6 +155,17 @@ class Categorical:
 
 ColumnValues = npt.NDArray[Any] | np.ma.MaskedArray[Any, Any] | Categorical
 Rows = slice | Sequence[int] | npt.NDArray[np.integer[Any]] | npt.NDArray[np.bool_]
+
+
+def concat_values(parts: Sequence[ColumnValues]) -> ColumnValues:
+    """Concatenate column values of the same kind along the first axis."""
+    if all(isinstance(p, Categorical) for p in parts):
+        return Categorical.concat(parts)  # type: ignore[arg-type]
+    if any(isinstance(p, Categorical) for p in parts):
+        raise SchemaError("cannot concatenate categorical with other values")
+    if any(isinstance(p, np.ma.MaskedArray) for p in parts):
+        return np.ma.concatenate(parts)
+    return np.concatenate(parts)
 
 
 def _as_column_array(values: Any) -> npt.NDArray[Any]:
@@ -277,7 +305,10 @@ def write_column(
 # ---------------------------------------------------------------------------
 
 
-def _row_indices(rows: Rows, n: int) -> npt.NDArray[np.intp]:
+def row_indices(rows: Rows, n: int) -> npt.NDArray[np.intp]:
+    """Return ``rows`` of an ``n``-row column as non-negative integer indices."""
+    if isinstance(rows, slice):
+        return np.arange(n, dtype=np.intp)[rows]
     index = np.asarray(rows)
     if index.dtype.kind == "b":
         if index.shape != (n,):
@@ -299,7 +330,7 @@ def _read_dataset(dataset: h5py.Dataset, rows: Rows | None) -> npt.NDArray[Any]:
         return np.asarray(source[()])
     if isinstance(rows, slice):
         return np.asarray(source[rows])
-    index = _row_indices(rows, dataset.shape[0])
+    index = row_indices(rows, dataset.shape[0])
     if index.size == 0:
         return np.asarray(source[0:0])
     lo, hi = int(np.min(index)), int(np.max(index)) + 1

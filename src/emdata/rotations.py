@@ -9,7 +9,7 @@ A cryoSPARC pose is ``euler_to_rotation(angles).as_rotvec()`` in radians, curren
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import numpy as np
 import numpy.typing as npt
@@ -18,7 +18,16 @@ from scipy.spatial.transform import Rotation
 
 from emdata.conventions.vocabulary import AngleUnits
 
-__all__ = ["PoseFormat", "PoseRepresentation", "euler_to_rotation", "rotation_to_euler"]
+if TYPE_CHECKING:
+    from emdata.columns import ColumnGroup
+
+__all__ = [
+    "PoseFormat",
+    "PoseRepresentation",
+    "euler_to_rotation",
+    "pose_rotation",
+    "rotation_to_euler",
+]
 
 _SEQUENCE: Final = "ZYZ"
 
@@ -32,6 +41,13 @@ def rotation_to_euler(rotation: Rotation) -> npt.NDArray[np.float64]:
     """Canonical Euler angles in degrees; ``psi`` is 0 when ``theta`` is 0 or 180."""
     angles = rotation.as_euler(_SEQUENCE, degrees=True, suppress_warnings=True)
     return np.asarray(angles, dtype=np.float64)
+
+
+def pose_rotation(pose: ColumnGroup) -> Rotation:
+    """Rotations of a ``pose`` group; ``.as_matrix().T`` is RELION's matrix."""
+    return euler_to_rotation(
+        np.stack([pose[c] for c in ("phi", "theta", "psi")], axis=-1)
+    )
 
 
 class PoseRepresentation(StrEnum):

@@ -14,6 +14,7 @@ from emdata.io import (
     ColumnValues,
     Encoding,
     column_length,
+    concat_values,
     encoding_for,
     encoding_of,
     read_attrs,
@@ -286,3 +287,23 @@ def test_emdata_reads_anndata_columns(h5: h5py.File, name: str) -> None:
     assert as_list(read) == as_list(values)
     if isinstance(read, Categorical):
         assert read.ordered
+
+
+def test_categorical_take_matches_numpy_signature() -> None:
+    cat = Categorical.from_values(["a", "b", None, "a"])
+    assert list(cat.take([3, 2, 1], axis=0).to_values()) == ["a", None, "b"]
+
+
+def test_concat_values() -> None:
+    a = Categorical.from_values(["x", "y"])
+    b = Categorical.from_values([None, "z"])
+    merged = concat_values([a, b])
+    assert isinstance(merged, Categorical)
+    assert list(merged.to_values()) == ["x", "y", None, "z"]
+    masked = concat_values([np.arange(2), np.ma.MaskedArray([5], mask=[True])])
+    assert isinstance(masked, np.ma.MaskedArray)
+    assert np.ma.getmaskarray(masked).tolist() == [False, False, True]
+    with pytest.raises(SchemaError, match="other values"):
+        concat_values([a, np.arange(2)])
+    with pytest.raises(SchemaError, match="ordered"):
+        concat_values([Categorical.from_values(["x"], ordered=True), a])

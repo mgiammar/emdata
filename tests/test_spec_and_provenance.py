@@ -157,9 +157,12 @@ def test_to_python_scalars() -> None:
     assert to_python(np.array(7)) == 7
 
 
-def test_empty_and_mixed_lists_are_rejected(tmp_path: Path) -> None:
+def test_empty_lists_are_string_arrays(tmp_path: Path) -> None:
     with h5py.File(tmp_path / "a.h5", "w") as f:
-        with pytest.raises(ValueError, match="empty"):
-            write_attrs(f, {"x": []})
-        with pytest.raises(TypeError, match="homogeneous"):
-            write_attrs(f, {"x": ["a", 1]})
+        write_attrs(f, {"x": []})
+        assert read_attrs(f) == {"x": []}
+
+
+def test_mixed_lists_are_rejected(tmp_path: Path) -> None:
+    with h5py.File(tmp_path / "a.h5", "w") as f, pytest.raises(TypeError):
+        write_attrs(f, {"x": ["a", 1]})

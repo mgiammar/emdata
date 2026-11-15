@@ -46,9 +46,7 @@ def _to_h5(value: Any) -> Any:
 
     if isinstance(value, Sequence):
         items = list(value)
-        if not items:
-            raise ValueError("empty lists cannot be stored as attributes unambiguously")
-        if all(isinstance(item, str) for item in items):
+        if all(isinstance(item, str) for item in items):  # includes empty lists
             return np.array(items, dtype=_STR)
         if all(isinstance(item, bool) for item in items):
             return np.array(items, dtype=np.bool_)

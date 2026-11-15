@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
+from typing import Any
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from emdata.conventions import Convention
+from emdata.errors import SchemaError
+from emdata.io.encoding import Categorical, ColumnValues
 
 __all__ = [
     "EXTENSION_PREFIX",
@@ -85,6 +88,40 @@ class ColumnSpec(_Frozen):
     description: str = Field(min_length=1)
     required: bool = True
     nullable: bool = False
+
+    def coerce(self, values: Any) -> ColumnValues:
+        """Check values against this column and cast them to its dtype.
+
+        String columns also accept a :class:`~emdata.io.Categorical`; only nullable
+        columns accept a masked array.
+        """
+        where = f"column {self.name!r}"
+        if isinstance(values, Categorical):
+            if self.dtype is not DType.STRING:
+                raise SchemaError(f"{where} is {self.dtype}, not categorical")
+            return values
+        masked = isinstance(values, np.ma.MaskedArray)
+        if masked and not self.nullable:
+            raise SchemaError(f"{where} is not nullable")
+        array = values if masked else np.asarray(values)
+        if array.ndim != 1:
+            raise SchemaError(f"{where} must be 1D, got shape {array.shape}")
+
+        if self.dtype is DType.STRING:
+            if array.dtype.kind not in "OUT":
+                raise SchemaError(f"{where} must hold strings, got {array.dtype}")
+            result: ColumnValues = array.astype(object)
+            return result
+        target = self.dtype.numpy
+        assert target is not None
+        if array.dtype.kind in "iu" and self.dtype.is_integer:
+            info, data = np.iinfo(self.dtype.value), np.ma.getdata(array)
+            if data.size and (data.min() < info.min or data.max() > info.max):
+                raise SchemaError(f"{where} has values outside the {self.dtype} range")
+        elif not np.can_cast(array.dtype, target, "same_kind"):
+            raise SchemaError(f"{where} must be {self.dtype}, got {array.dtype}")
+        result = array.astype(target, copy=False)
+        return result
 
 
 class _ColumnContainer(_Frozen):
