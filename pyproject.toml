@@ -1,6 +1,6 @@
 [project]
 name = "emdata"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Self-describing HDF5 particle sets and micrograph maps for cryo-EM with converters."
 readme = "README.md"
 authors = [
@@ -39,6 +39,12 @@ dev = [
     "ruff>=0.8",
     "scipy-stubs>=1.17.1.5",
     "starfile>=0.5.13",
+]
+reference = [
+    "roma>=1.8.0",
+    "torch>=2.15.0",
+    "torch-ctf==0.6.0",
+    "torch-fourier-slice==0.6.0",
 ]
 
 [build-system]

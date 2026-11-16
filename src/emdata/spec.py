@@ -68,7 +68,8 @@ CONVENTIONS: Final = {
     "pose": "Intrinsic ZYZ Euler angles (phi, theta, psi) in degrees, psi in-plane; "
     "the rotation matrix is the transpose of scipy's "
     "Rotation.from_euler('ZYZ', angles, degrees=True), as RELION's "
-    "Euler_angles2matrix.",
+    "Euler_angles2matrix; it rotates the reference into the particle, so reference "
+    "point r (x, y, z) projects to image (x, y) = (A r)[:2] from the box center.",
     "ctf": "Defocus in Angstrom, underfocus positive, as U and V; U lies along the "
     "astigmatism angle (degrees, from +x toward +y in array axes) and need not "
     "exceed V; phase shift in degrees; B-factor envelope exp(-B s^2 / 4).",
@@ -102,13 +103,16 @@ def check_readable(
     Raises
     ------
     SpecVersionError
-        If the version is malformed or its major version is newer than the reader's.
+        If the version is malformed or newer than the reader's in a breaking way:
+        a newer major version, or before 1.0 a newer minor version.
     """
     parsed = found if isinstance(found, SpecVersion) else SpecVersion.parse(found)
-    if parsed.major > reader.major:
+    breaking = 2 if reader.major == 0 else 1  # 0.x: minor versions break
+    if parsed[:breaking] > reader[:breaking]:
+        supported = ".".join(map(str, reader[:breaking]))
         raise SpecVersionError(
             f"file uses specification {parsed}, but this reader supports only "
-            f"major version {reader.major}; upgrade emdata"
+            f"{supported}.x; upgrade emdata"
         )
     return parsed
 
@@ -158,7 +162,7 @@ def read_root_attrs(file: h5py.File) -> RootAttrs:
     Raises
     ------
     SpecVersionError
-        If the file is not an emdata file or was written under a newer major version.
+        If the file is not an emdata file or its version cannot be read.
     """
     attrs = read_attrs(file)
     if attrs.get("spec") != SPEC_NAME:

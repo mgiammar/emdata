@@ -16,6 +16,7 @@ Self-describing, HDF5-backed **particle sets** and **micrograph maps** for cryo-
 ```bash
 uv sync                    # create .venv with runtime and dev dependencies
 uv run pytest              # tests
+uv run --group reference pytest  # also against torch-ctf, roma, torch-fourier-slice
 uv run ruff check          # lint
 uv run ruff format --check # formatting
 uv run mypy                # type check

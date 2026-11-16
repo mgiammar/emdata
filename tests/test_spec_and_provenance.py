@@ -44,6 +44,16 @@ def test_newer_minor_is_readable_newer_major_is_not() -> None:
         check_readable("2.0.0", reader=reader)
 
 
+def test_before_1_0_newer_minor_is_breaking() -> None:
+    reader = SpecVersion(0, 1, 0)
+    assert check_readable("0.1.7", reader=reader) == SpecVersion(0, 1, 7)
+    assert check_readable("0.0.3", reader=reader) == SpecVersion(0, 0, 3)
+    with pytest.raises(SpecVersionError, match=r"supports only 0\.1\.x"):
+        check_readable("0.2.0", reader=reader)
+    with pytest.raises(SpecVersionError, match="upgrade emdata"):
+        check_readable("1.0.0", reader=reader)
+
+
 def test_root_attrs_defaults() -> None:
     root = RootAttrs()
     assert root.spec == "emdata"
