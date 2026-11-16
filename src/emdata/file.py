@@ -16,7 +16,7 @@ from emdata.rules import maps_problems
 from emdata.spec import SpecVersion, read_root_attrs, write_root_attrs
 from emdata.validate import Report, validate
 
-__all__ = ["EMFile", "write_file"]
+__all__ = ["EMFile", "read", "write_file"]
 
 
 class EMFile:
@@ -94,6 +94,22 @@ class EMFile:
         tb: TracebackType | None,
     ) -> None:
         self.close()
+
+
+def read(path: str | os.PathLike[str], *, check: bool = True) -> ParticleSet:
+    """Read a file's particle set into memory, embedded arrays included.
+
+    Use :class:`EMFile` to read large files lazily.
+
+    Parameters
+    ----------
+    path
+        The emdata file.
+    check : bool, default True
+        Raise if the set has problems; False reads it anyway, for repair.
+    """
+    with EMFile.open(path) as file:
+        return file.particles(check=check)._loaded()
 
 
 def write_file(

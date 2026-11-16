@@ -199,6 +199,12 @@ class _Table(Generic[R]):
 
         return pd.DataFrame([r.model_dump(mode="json") for r in self])
 
+    @classmethod
+    def from_dataframe(cls, frame: pd.DataFrame) -> Self:
+        """Build a table from one row per record; missing values become ``None``."""
+        rows = frame.astype(object).where(frame.notna(), None).to_dict("records")
+        return cls(cls.record.model_validate(row) for row in rows)  # type: ignore[misc]
+
     # ------------------------------------------------------------------
     # Files
     # ------------------------------------------------------------------

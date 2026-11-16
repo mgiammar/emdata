@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from emdata.columns import Column, ColumnGroup
 from emdata.errors import Problem
-from emdata.file import EMFile, write_file
+from emdata.file import EMFile, read, write_file
 from emdata.images import extract, write_stacks
 from emdata.io import Categorical
 from emdata.maps import Field, FieldMeta, FieldRole, FieldSet, Grid, MicrographMaps
@@ -15,7 +15,7 @@ from emdata.micrographs import (
     OpticsGroup,
     OpticsGroupTable,
 )
-from emdata.particles import ParticleSet, StackShape
+from emdata.particles import ParticleSet, StackShape, concat
 from emdata.spec import SPEC_NAME, SPEC_VERSION, package_version
 
 __all__ = [
@@ -43,7 +43,9 @@ __all__ = [
     "StackShape",
     "TemplateMatchScore",
     "__version__",
+    "concat",
     "extract",
+    "read",
     "write_file",
     "write_stacks",
 ]

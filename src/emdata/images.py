@@ -128,8 +128,10 @@ def extract(
         for a in "xy"
     }
 
-    center = {a: position[a] + shift[a] / pixel_sizes for a in "xy"}
-    target = center if recenter else position
+    target = position
+    if recenter:
+        center = particles.centers()
+        target = {"x": center[:, 0], "y": center[:, 1]}
     box_center = {a: np.floor(target[a] + 0.5) for a in "xy"}  # round half up
     residual = {a: position[a] - box_center[a] for a in "xy"}
     moved = (residual["x"] != 0) | (residual["y"] != 0)

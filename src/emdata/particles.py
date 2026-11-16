@@ -7,7 +7,7 @@ import os
 from collections.abc import Iterable, Iterator, Mapping
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Self, overload
+from typing import TYPE_CHECKING, Any, Literal, Self, TypeVar, overload
 
 import h5py
 import numpy as np
@@ -39,7 +39,9 @@ from emdata.spec import write_root_attrs
 if TYPE_CHECKING:
     import pandas as pd
 
-__all__ = ["ParticleSet", "StackShape", "raise_problems"]
+__all__ = ["ParticleSet", "StackShape", "concat", "raise_problems"]
+
+T = TypeVar("T", MicrographTable, OpticsGroupTable)
 
 _ARRAYS = "arrays"
 _RESERVED = frozenset({"id", _ARRAYS})
@@ -78,11 +80,11 @@ class _MetaView:
         return self._particles.group(group).meta
 
     def __setitem__(self, group: str, meta: Metadata) -> None:
-        groups = self._particles._groups
+        groups = self._particles.groups
         spec = group_spec(group)
         check_meta(group, spec, meta)
         old = groups.get(group, ColumnGroup(group, {}, None, spec))
-        groups[group] = dataclasses.replace(old, meta=meta)
+        self._particles._put(dataclasses.replace(old, meta=meta))
 
 
 class ParticleSet:
@@ -256,7 +258,7 @@ class ParticleSet:
             columns = {**old.columns, column: new}
             if spec is not None:
                 columns = {c: columns[c] for c in spec.column_names if c in columns}
-            self._groups[group] = dataclasses.replace(old, columns=columns)
+            self._put(dataclasses.replace(old, columns=columns))
         else:
             self.set_group(group, value)
 
@@ -278,7 +280,16 @@ class ParticleSet:
             self._check_length(name, group.n)
         if group.meta is None and name in self._groups:
             group = dataclasses.replace(group, meta=self._groups[name].meta)
-        self._groups[name] = group
+        self._put(group)
+
+    def _put(self, group: ColumnGroup) -> None:
+        """Add or replace a group, keeping groups in schema order."""
+        new = group.name not in self._groups
+        self._groups[group.name] = group
+        if new:
+            self._groups = dict(
+                sorted(self._groups.items(), key=lambda item: _group_order(item[0]))
+            )
 
     def __delitem__(self, key: str) -> None:
         group, _, column = key.partition("/")
@@ -313,13 +324,83 @@ class ParticleSet:
 
         A micrograph's pixel size is its optics group's.
         """
-        sizes = {}
-        for ref in self.micrographs:
-            record = self.optics_groups.get(ref.optics_group)
-            size = None if record is None else record.pixel_size
-            sizes[ref.name] = np.nan if size is None else size
-        names = self.source["micrograph"]
-        return np.asarray([sizes.get(str(n), np.nan) for n in names], dtype=np.float64)
+        return self._group_values("pixel_size")
+
+    def optics_value(self, name: str) -> npt.NDArray[np.float64]:
+        """Optics for each particle, and particle optics supersede micrograph optics.
+
+        Parameters
+        ----------
+        name
+            ``voltage``, ``spherical_aberration``, ``amplitude_contrast`` or
+            ``pixel_size``.
+        """
+        if name == "name" or name not in OpticsGroup.model_fields:
+            raise KeyError(f"{name!r} is not an optics value")
+
+        values = self._group_values(name)
+
+        if "optics" in self and name in self._groups["optics"].columns:
+            own = self.optics[name]
+            values = np.where(np.isnan(own), values, own)
+
+        return values
+
+    def centers(
+        self, units: Literal["pixel", "angstrom"] = "pixel"
+    ) -> npt.NDArray[np.float64]:
+        """Return particle centers on their micrographs, ``position + shift``.
+
+        Parameters
+        ----------
+        units
+            Micrograph pixels or Angstrom; the micrograph pixel size converts
+            between them, and centers are NaN where it is needed but unknown.
+
+        Returns
+        -------
+        numpy.ndarray
+            ``(n, 2)`` array of x and y.
+        """
+        self.require("position")
+        position = np.stack([self.position["x"], self.position["y"]], axis=1)
+        pixel_size = self.micrograph_pixel_sizes()[:, None]
+        shift = (
+            np.stack([self.shift["x"], self.shift["y"]], axis=1)
+            if self.has("shift")
+            else None
+        )
+
+        if units == "pixel":
+            return position if shift is None else position + shift / pixel_size
+
+        if units == "angstrom":
+            return position * pixel_size + (0.0 if shift is None else shift)
+
+        raise ValueError(f"units must be 'pixel' or 'angstrom', not {units!r}")
+
+    def _group_values(self, field: str) -> npt.NDArray[np.float64]:
+        """Each particle's ``field`` from its micrograph's optics group, or NaN."""
+        if not self.has("source"):
+            return np.full(self.n, np.nan)
+
+        names = self.source.columns["micrograph"].values
+
+        if not isinstance(names, Categorical):
+            names = Categorical.from_values(np.asarray(names).astype(str))
+
+        per_name = []
+
+        for name in names.categories:
+            ref = self.micrographs.get(str(name))
+            record = None if ref is None else self.optics_groups.get(ref.optics_group)
+            value = None if record is None else getattr(record, field)
+            per_name.append(np.nan if value is None else value)
+
+        lookup = np.append(np.asarray(per_name, dtype=np.float64), np.nan)
+        values: npt.NDArray[np.float64] = lookup[names.codes]  # -1 takes the NaN
+
+        return values
 
     # ------------------------------------------------------------------
     # Operations
@@ -424,6 +505,52 @@ class ParticleSet:
 
         return read_images(self, rows, root=root)
 
+    @classmethod
+    def from_dataframe(
+        cls,
+        frame: pd.DataFrame,
+        *,
+        meta: Mapping[str, Metadata] | None = None,
+        micrographs: pd.DataFrame | Iterable[MicrographRef] = (),
+        optics_groups: pd.DataFrame | Iterable[OpticsGroup] = (),
+    ) -> ParticleSet:
+        """Build a set from ``group/column`` columns, inverting :meth:`to_dataframe`.
+
+        Parameters
+        ----------
+        frame
+            One row per particle; an ``id`` column gives the ids.
+        meta
+            Metadata of groups by name, which a data frame does not hold.
+        micrographs, optics_groups
+            Table records, or data frames from the tables' ``to_dataframe``.
+        """
+        out = cls(
+            len(frame),
+            ids=frame["id"].to_numpy() if "id" in frame else None,
+            micrographs=_records(MicrographTable, micrographs),
+            optics_groups=_records(OpticsGroupTable, optics_groups),
+        )
+        groups: dict[str, dict[str, Any]] = {}
+
+        for key in frame.columns:
+            if key == "id":
+                continue
+            group, slash, column = str(key).partition("/")
+            if not slash:
+                raise SchemaError(f"column {key!r} is not named group/column")
+            groups.setdefault(group, {})[column] = _from_pandas(frame[key])
+
+        unused = sorted(set(meta or {}) - set(groups))
+
+        if unused:
+            raise SchemaError(f"metadata given for groups {unused} without columns")
+
+        for name, columns in groups.items():
+            out.set_group(name, columns, (meta or {}).get(name))
+
+        return out
+
     def to_dataframe(self) -> pd.DataFrame:
         """Flatten groups into a pandas DataFrame with ``group/column`` names."""
         try:
@@ -441,6 +568,22 @@ class ParticleSet:
     # ------------------------------------------------------------------
     # Checks and files
     # ------------------------------------------------------------------
+
+    def _loaded(self) -> ParticleSet:
+        """Return a copy with every column and array read into memory."""
+        return ParticleSet._assemble(
+            _load(self._id),
+            {
+                k: dataclasses.replace(
+                    g, columns={c: _load(v) for c, v in g.columns.items()}
+                )
+                for k, g in self._groups.items()
+            },
+            {k: _load(a) for k, a in self._arrays.items()},
+            self.micrographs.copy(),
+            self.optics_groups.copy(),
+            self.provenance,
+        )
 
     def check(self) -> list[Problem]:
         """Every problem with the set as a whole; empty when it is valid."""
@@ -554,6 +697,14 @@ class ParticleSet:
 # ---------------------------------------------------------------------------
 
 
+def concat(sets: Iterable[ParticleSet], *, renumber_ids: bool = False) -> ParticleSet:
+    """Concatenate particle sets; see :meth:`ParticleSet.concat`."""
+    items = list(sets)
+    if not items:
+        raise ValueError("no particle sets to concatenate")
+    return items[0].concat(*items[1:], renumber_ids=renumber_ids)
+
+
 def raise_problems(problems: list[Problem]) -> None:
     """Raise :class:`SchemaError` listing every problem, if there are any."""
     if problems:
@@ -571,17 +722,52 @@ def _group_order(name: str) -> tuple[int, str]:
 def _check_compatible(sets: tuple[ParticleSet, ...]) -> None:
     first = sets[0]
     for other in sets[1:]:
-        if list(other.groups) != list(first.groups):
+        if set(other.groups) != set(first.groups):
             raise SchemaError(
                 f"groups differ: {list(first.groups)} vs {list(other.groups)}"
             )
         if set(other.arrays) != set(first.arrays):
             raise SchemaError("arrays differ between particle sets")
-        for a, b in zip(first.groups.values(), other.groups.values(), strict=True):
-            if list(a.columns) != list(b.columns):
-                raise SchemaError(f"columns of {a.name!r} differ")
+        for name, a in first.groups.items():
+            b = other.groups[name]
+            if set(a.columns) != set(b.columns):
+                raise SchemaError(f"columns of {name!r} differ")
             if a.meta != b.meta:
                 raise SchemaError(f"metadata of {a.name!r} differ")
+
+
+def _load(column: Column) -> Column:
+    """In memory, with no HDF5 node left (a lazy column keeps it after reading)."""
+    return column.with_values(column.values)
+
+
+def _records(table: type[T], records: Any) -> T:
+    """Build a table from records or from a data frame of its rows."""
+    if hasattr(records, "to_dict"):
+        return table.from_dataframe(records)
+    return table(records)
+
+
+def _from_pandas(series: pd.Series) -> Any:
+    """Column values from a pandas column; nullable columns become masked arrays."""
+    import pandas as pd  # noqa: PLC0415 - optional dependency
+
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        values = series.array
+        return Categorical(
+            np.asarray(values.codes), values.categories.to_numpy(), values.ordered
+        )
+    missing = series.isna().to_numpy()
+    kind = series.dtype.kind
+    if kind == "f":
+        return series.to_numpy(dtype=np.float64, na_value=np.nan)
+    if kind in "iub" and not isinstance(series.dtype, np.dtype):  # Int64, boolean
+        data = series.to_numpy(dtype=series.dtype.type, na_value=0)
+    elif kind == "O" and missing.any():  # strings with missing values
+        data = series.to_numpy(dtype=object, na_value="")
+    else:
+        return series.to_numpy()
+    return np.ma.MaskedArray(data, mask=missing) if missing.any() else data
 
 
 def _to_pandas(values: ColumnValues) -> Any:

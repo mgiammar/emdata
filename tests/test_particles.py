@@ -6,6 +6,7 @@ import h5py
 import numpy as np
 import pytest
 
+import emdata
 from emdata import (
     Categorical,
     ColumnGroup,
@@ -290,6 +291,31 @@ def test_micrograph_pixel_sizes(two_dtm: ParticleSet) -> None:
     assert np.isnan(two_dtm.micrograph_pixel_sizes()).all()
 
 
+def test_optics_value_prefers_the_particle(two_dtm: ParticleSet) -> None:
+    np.testing.assert_array_equal(two_dtm.optics_value("voltage"), [300.0] * 5)
+    two_dtm["optics/pixel_size"] = [1.0, np.nan, 1.1, np.nan, 1.2]
+    np.testing.assert_array_equal(
+        two_dtm.optics_value("pixel_size"), [1.0, 1.06, 1.1, 1.06, 1.2]
+    )
+    np.testing.assert_array_equal(two_dtm.micrograph_pixel_sizes(), [1.06] * 5)
+    with pytest.raises(KeyError, match="not an optics value"):
+        two_dtm.optics_value("name")
+
+
+def test_centers(two_dtm: ParticleSet) -> None:
+    position = np.stack([two_dtm["position/x"], two_dtm["position/y"]], axis=1)
+    np.testing.assert_array_equal(two_dtm.centers(), position)
+    two_dtm["shift"] = {"x": [2.12] * 5, "y": [-1.06] * 5}
+    np.testing.assert_allclose(two_dtm.centers(), position + np.array([2.0, -1.0]))
+    np.testing.assert_allclose(
+        two_dtm.centers("angstrom"), position * 1.06 + np.array([2.12, -1.06])
+    )
+    two_dtm.optics_groups.update("og1", pixel_size=None)
+    assert np.isnan(two_dtm.centers()).all()
+    with pytest.raises(ValueError, match="units"):
+        two_dtm.centers("nm")  # type: ignore[arg-type]
+
+
 # ---------------------------------------------------------------------------
 # Files
 # ---------------------------------------------------------------------------
@@ -325,6 +351,18 @@ def test_unknown_values_round_trip(two_dtm: ParticleSet, tmp_path: Path) -> None
         particles = f.particles()
         assert particles.optics_groups["og2"] == OpticsGroup(name="og2")
         assert particles.micrographs["mic_8"].height is None
+
+
+def test_read_loads_everything(spa: ParticleSet, tmp_path: Path) -> None:
+    spa.write(tmp_path / "spa.h5")
+    particles = emdata.read(tmp_path / "spa.h5")  # the file is closed again
+    columns = [c for g in particles.groups.values() for c in g.columns.values()]
+    assert all(c.is_loaded for c in [*columns, *particles.arrays.values()])
+    np.testing.assert_array_equal(particles["arrays/image"], spa["arrays/image"])
+    assert list(particles.groups) == list(spa.groups)  # schema order in both
+    assert particles.to_dataframe().equals(spa.to_dataframe())
+    assert particles.image.meta == IMAGE
+    assert spa.concat(particles, renumber_ids=True).n == 12
 
 
 def test_embedded_images_round_trip(spa: ParticleSet, tmp_path: Path) -> None:
@@ -480,6 +518,14 @@ def test_concat_rejects_conflicts(two_dtm: ParticleSet) -> None:
         two_dtm.concat(split_only)
 
 
+def test_concat_function(two_dtm: ParticleSet) -> None:
+    parts = [p for _, p in two_dtm.by_micrograph()]
+    merged = emdata.concat(parts)
+    assert sorted(merged.ids.tolist()) == two_dtm.ids.tolist()
+    with pytest.raises(ValueError, match="no particle sets"):
+        emdata.concat([])
+
+
 def test_concat_embedded_images(spa: ParticleSet) -> None:
     merged = spa.concat(spa.select([0]), renumber_ids=True)
     assert merged.arrays["image"].shape == (7, 8, 8)
@@ -505,3 +551,36 @@ def test_to_dataframe(two_dtm: ParticleSet) -> None:
     assert frame["ext.leopard_em/alpha"].tolist() == ["a", "b", "c", "d", "e"]
     assert frame["source/micrograph"].tolist()[:2] == ["mic_7", "mic_8"]
     assert len(frame) == 5
+
+
+def test_from_dataframe_inverts_to_dataframe(two_dtm: ParticleSet) -> None:
+    pytest.importorskip("pandas")
+    two_dtm["ext.leopard_em/count"] = np.ma.MaskedArray(
+        [1, 2, 3, 4, 5], [0, 1, 0, 0, 0]
+    )
+    two_dtm["ext.leopard_em/note"] = np.ma.MaskedArray(list("vwxyz"), [1, 0, 0, 0, 0])
+    frame = two_dtm.to_dataframe()
+    rebuilt = ParticleSet.from_dataframe(
+        frame,
+        meta={"pose": two_dtm.pose.meta},
+        micrographs=two_dtm.micrographs.to_dataframe(),
+        optics_groups=two_dtm.optics_groups,
+    )
+    assert rebuilt.to_dataframe().equals(frame)
+    assert list(rebuilt.micrographs) == list(two_dtm.micrographs)
+    assert list(rebuilt.optics_groups) == [OPTICS]
+    assert rebuilt.pose.meta == two_dtm.pose.meta
+    assert isinstance(rebuilt.source.columns["micrograph"].values, Categorical)
+    assert rebuilt.groups["ext.leopard_em"].columns["note"].values[0] is np.ma.masked
+    assert rebuilt.check() == []
+
+
+def test_from_dataframe_rejects_bad_input(two_dtm: ParticleSet) -> None:
+    pytest.importorskip("pandas")
+    frame = two_dtm.to_dataframe()
+    with pytest.raises(SchemaError, match="not named group/column"):
+        ParticleSet.from_dataframe(frame.rename(columns={"pose/phi": "phi"}))
+    with pytest.raises(SchemaError, match="without columns"):
+        ParticleSet.from_dataframe(frame, meta={"image": IMAGE})
+    with pytest.raises(SchemaError, match="no column"):
+        ParticleSet.from_dataframe(frame.rename(columns={"pose/phi": "pose/rot"}))
