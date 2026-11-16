@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from conftest import Download
-from emdata import MicrographRef, ParticleSet
+from emdata import MicrographRef, OpticsGroup
 from emdata import metadata as v
 from emdata.converters import leopard_em
 from emdata.errors import MissingGroupError, SchemaError
@@ -75,7 +75,7 @@ def test_read_match_template_table(tables: dict[str, Path], tmp_path: Path) -> N
         "position",
         "pose",
         "ctf",
-        "optics",
+        "optics",  # refined_pixel_size, per particle
         "template_match",
         "ext.leopard_em",
     }
@@ -95,13 +95,15 @@ def test_read_match_template_table(tables: dict[str, Path], tmp_path: Path) -> N
     np.testing.assert_array_equal(tm["defocus_offset"], df["relative_defocus"])
     np.testing.assert_array_equal(particles.pose["psi"], df["psi"])
 
-    (ref,) = MicrographRef.from_table(particles.table("micrographs"))
-    assert (ref.name, ref.path, ref.pixel_size) == (
+    (ref,) = particles.micrographs
+    assert (ref.name, ref.path, ref.optics_group) == (
         "xenon_131_000_0.0_DWS",
         "mgraphs/xenon_131_000_0.0_DWS.mrc",
-        0.936,
+        "opticsGroup1",
     )
-    assert particles.table("optics")["voltage"].tolist() == [300.0]
+    (group,) = particles.optics_groups
+    assert (group.voltage, group.pixel_size) == (300.0, 0.936)
+    assert particles.check() == []
     assert particles.provenance.config["original_template_size"] == [512, 512]
 
     particles.write(tmp_path / "p.h5")
@@ -123,6 +125,10 @@ def test_read_refined_table(tables: dict[str, Path]) -> None:
         particles.ctf["defocus_v"], df["defocus_v"] + df["refined_relative_defocus"]
     )
     assert "original_offset_phi" in particles.group("ext.leopard_em")
+    # The refined pixel size is per particle.
+    np.testing.assert_array_equal(
+        particles["optics/pixel_size"], df["refined_pixel_size"]
+    )
 
 
 @pytest.mark.parametrize("name", list(TABLES))
@@ -165,12 +171,9 @@ def test_write_needs_a_detection(tables: dict[str, Path], tmp_path: Path) -> Non
     particles = leopard_em.read(
         tables["results_match_template_60S.csv"], template_shape=TEMPLATE
     )
-    stripped = ParticleSet.create(
-        [g for name, g in particles.groups.items() if name != "template_match"],
-        tables=particles.tables.values(),
-    )
+    del particles["template_match"]
     with pytest.raises(MissingGroupError, match="template_match"):
-        leopard_em.write(stripped, tmp_path / "out.csv")
+        leopard_em.write(particles, tmp_path / "out.csv")
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +238,8 @@ def test_hdf5_stack_with_images(tmp_path: Path) -> None:
     stack_hdf5(tmp_path / "stack.h5", small_table(), box=12, template=8)
     particles = leopard_em.read(tmp_path / "stack.h5")
     assert particles.arrays["image"].shape == (3, 12, 12)
+    assert set(particles["image/size"]) == {12}
+    assert particles.check() == []
     state = particles.image.meta
     assert isinstance(state, v.ImageState)
     assert state.whitened is v.Tristate.TRUE
@@ -270,7 +275,8 @@ def test_template_shape_from_the_template_file(tmp_path: Path) -> None:
 # Match-template results
 # ---------------------------------------------------------------------------
 
-MIC = MicrographRef(name="mic", height=64, width=80, pixel_size=1.0)
+MIC = MicrographRef(name="mic", optics_group="og", height=64, width=80)
+OPTICS = OpticsGroup(name="og", voltage=300.0, pixel_size=1.0)
 VALID = (64 - 8 + 1, 80 - 8 + 1)
 TENSORS = (
     "mip",
@@ -305,7 +311,7 @@ def result_hdf5(path: Path, shape: tuple[int, int] = VALID) -> None:
 
 def test_read_match_template_hdf5(tmp_path: Path) -> None:
     result_hdf5(tmp_path / "result.h5")
-    maps = leopard_em.read_match_template(tmp_path / "result.h5", MIC, (8, 8))
+    maps = leopard_em.read_match_template(tmp_path / "result.h5", MIC, OPTICS, (8, 8))
     fieldset = maps.fieldsets["match_template"]
     assert fieldset.grid.shape == VALID
     assert fieldset.grid.translation == (4.0, 4.0)
@@ -335,7 +341,7 @@ def test_read_match_template_mrc(tmp_path: Path) -> None:
         paths[name] = tmp_path / f"output_{name}.mrc"
         with mrcfile.new(paths[name]) as mrc:
             mrc.set_data(data)
-    maps = leopard_em.read_match_template(paths, MIC, (8, 8))
+    maps = leopard_em.read_match_template(paths, MIC, OPTICS, (8, 8))
     psi = maps.fieldsets["match_template"].fields["psi"].values
     assert psi[20, 30] == 45.0
     assert len(maps.provenance.sources) == 8
@@ -343,5 +349,5 @@ def test_read_match_template_mrc(tmp_path: Path) -> None:
 
 def test_uncropped_results_are_cropped(tmp_path: Path) -> None:
     result_hdf5(tmp_path / "result.h5", shape=MIC.shape)
-    maps = leopard_em.read_match_template(tmp_path / "result.h5", MIC, (8, 8))
+    maps = leopard_em.read_match_template(tmp_path / "result.h5", MIC, OPTICS, (8, 8))
     assert maps.fieldsets["match_template"].fields["score"].shape == VALID

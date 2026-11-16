@@ -6,7 +6,7 @@ import pytest
 
 from emdata.schema import (
     MICROGRAPHS,
-    OPTICS,
+    OPTICS_GROUPS,
     PARTICLE_ID,
     STANDARD_GROUPS,
     TABLES,
@@ -16,7 +16,6 @@ from emdata.schema import (
     Unit,
     extension_namespace,
     is_extension_name,
-    missing_dependencies,
 )
 
 
@@ -30,7 +29,6 @@ def test_group_keys_match_names() -> None:
 def test_dependencies_refer_to_known_groups_and_tables() -> None:
     for spec in STANDARD_GROUPS.values():
         assert set(spec.requires_groups) <= set(STANDARD_GROUPS), spec.name
-        assert set(spec.requires_tables) <= set(TABLES), spec.name
 
 
 @pytest.mark.parametrize(
@@ -77,9 +75,16 @@ def test_required_columns() -> None:
         "defocus_v",
         "astigmatism_angle",
     )
-    assert STANDARD_GROUPS["image"].required_columns == ()
-    assert "image_size" in OPTICS.required_columns
-    assert OPTICS.column("image_size").nullable
+    assert STANDARD_GROUPS["image"].required_columns == ("pixel_size", "size")
+    assert STANDARD_GROUPS["optics"].required_columns == ()
+    assert OPTICS_GROUPS.required_columns == (
+        "name",
+        "voltage",
+        "spherical_aberration",
+        "amplitude_contrast",
+        "pixel_size",
+    )
+    assert MICROGRAPHS.column("optics_group").nullable
     assert "checksum" not in MICROGRAPHS.required_columns
 
 
@@ -116,45 +121,29 @@ def test_dtype_properties() -> None:
 # Dependencies: the cases of plan section 5.2
 # ---------------------------------------------------------------------------
 
-ALL_TABLES = ("optics", "micrographs")
-
 
 @pytest.mark.parametrize(
     ("case", "groups"),
     [
         ("blob or BoxNet picks", {"source", "position", "pick"}),
-        (
-            "2DTM picks",
-            {"source", "position", "template_match", "pose", "ctf", "optics"},
-        ),
-        ("SPA stack, no micrographs", {"image", "ctf", "optics", "shift", "pose"}),
-        ("local shifts only", {"image", "shift", "optics"}),
+        ("2DTM picks", {"source", "position", "template_match", "pose", "ctf"}),
+        ("SPA stack, no micrographs", {"source", "image", "ctf", "shift", "pose"}),
+        ("local shifts only", {"source", "image", "shift"}),
         ("extracted and refined", set(STANDARD_GROUPS)),
     ],
 )
 def test_section_5_2_cases_are_consistent(case: str, groups: set[str]) -> None:
-    assert missing_dependencies(groups, ALL_TABLES) == [], case
+    for name in groups:
+        assert set(STANDARD_GROUPS[name].requires_groups) <= groups, (case, name)
 
 
-def test_shift_without_optics_is_reported() -> None:
-    assert missing_dependencies({"image", "shift"}, ALL_TABLES) == [
-        "group 'shift' requires group 'optics'"
-    ]
-
-
-def test_missing_tables_are_reported() -> None:
-    assert missing_dependencies({"source", "position"}) == [
-        "group 'source' requires table '/micrographs'"
-    ]
-
-
-def test_extension_groups_have_no_dependencies() -> None:
-    assert missing_dependencies({"ext.relion", "ext.warp"}) == []
-
-
-def test_unknown_group_is_an_error() -> None:
-    with pytest.raises(KeyError, match="neither a standard group"):
-        missing_dependencies({"rln"})
+def test_dependencies() -> None:
+    requires = {
+        name: spec.requires_groups
+        for name, spec in STANDARD_GROUPS.items()
+        if spec.requires_groups
+    }
+    assert requires == {"position": ("source",), "ctf": ("source",)}
 
 
 @pytest.mark.parametrize(

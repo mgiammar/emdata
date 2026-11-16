@@ -6,15 +6,18 @@ import h5py
 import numpy as np
 import pytest
 
-from emdata import Categorical, ColumnGroup, EMFile, ParticleSet, StackShape
-from emdata import metadata as v
-from emdata.errors import (
-    MissingGroupError,
-    SchemaError,
-    SpecVersionError,
+from emdata import (
+    Categorical,
+    ColumnGroup,
+    EMFile,
+    MicrographRef,
+    OpticsGroup,
+    ParticleSet,
+    StackShape,
 )
+from emdata import metadata as v
+from emdata.errors import MissingGroupError, SchemaError, SpecVersionError
 from emdata.io import write_attrs
-from emdata.micrographs import MicrographRef
 from emdata.provenance import Provenance
 from emdata.rotations import pose_rotation
 
@@ -27,255 +30,264 @@ IMAGE = v.ImageState(
     dose_weighted=v.Tristate.TRUE,
 )
 BLOB = v.PickScore(score_kind=v.ScoreKind.NCC, higher_is_better=True)
+OPTICS = OpticsGroup(
+    name="og1",
+    voltage=300.0,
+    spherical_aberration=2.7,
+    amplitude_contrast=0.07,
+    pixel_size=1.06,
+)
 
 
-def micrographs(names: list[str], height: int = 4096) -> ColumnGroup:
-    return MicrographRef.to_table(
-        [
-            MicrographRef(
-                name=n, height=height, width=4096, pixel_size=1.06, path=f"{n}.mrc"
-            )
-            for n in names
-        ]
+def mic(name: str, height: int = 4096) -> MicrographRef:
+    return MicrographRef(
+        name=name, optics_group="og1", height=height, width=4096, path=f"{name}.mrc"
     )
 
 
-def optics(rows: int = 1) -> ColumnGroup:
-    return ColumnGroup.create(
-        "optics",
-        {
-            "voltage": [300.0] * rows,
-            "spherical_aberration": [2.7] * rows,
-            "amplitude_contrast": [0.07] * rows,
-            "pixel_size": [1.06] * rows,
-            "image_size": np.ma.MaskedArray([256] * rows, mask=[True] * rows),
-        },
-        table=True,
-    )
+def messages(particles: ParticleSet) -> list[str]:
+    return [str(p) for p in particles.check()]
 
 
 @pytest.fixture
 def two_dtm() -> ParticleSet:
-    return ParticleSet.create(
-        [
-            ColumnGroup.create("source", {"micrograph": [0, 1, 0, 1, 1]}),
-            ColumnGroup.create(
-                "position", {"x": [10.0, 20, 30, 40, 50], "y": [1.0, 2, 3, 4, 5]}
-            ),
-            ColumnGroup.create(
-                "pose",
-                {"phi": [0.0, 10, 20, 30, 40], "theta": [90.0] * 5, "psi": [0.0] * 5},
-            ),
-            ColumnGroup.create(
-                "ctf",
-                {
-                    "defocus_u": [1e4] * 5,
-                    "defocus_v": [9e3] * 5,
-                    "astigmatism_angle": [45.0] * 5,
-                },
-            ),
-            ColumnGroup.create("optics", {"group": [0] * 5}),
-            ColumnGroup.create(
-                "ext.leopard_em",
-                {"zeta": [5, 4, 3, 2, 1], "alpha": ["a", "b", "c", "d", "e"]},
-            ),
-        ],
+    particles = ParticleSet(
         ids=[100, 101, 102, 103, 104],
-        tables=[micrographs(["mic_7", "mic_8"]), optics()],
+        micrographs=[mic("mic_7"), mic("mic_8")],
+        optics_groups=[OPTICS],
         provenance=Provenance(producer="leopard_em"),
     )
+    particles["source/micrograph"] = ["mic_7", "mic_8", "mic_7", "mic_8", "mic_8"]
+    particles["position"] = {"x": [10.0, 20, 30, 40, 50], "y": [1.0, 2, 3, 4, 5]}
+    particles["pose"] = {
+        "phi": [0.0, 10, 20, 30, 40],
+        "theta": [90.0] * 5,
+        "psi": [0.0] * 5,
+    }
+    particles["ctf"] = {
+        "defocus_u": [1e4] * 5,
+        "defocus_v": [9e3] * 5,
+        "astigmatism_angle": [45.0] * 5,
+    }
+    particles["ext.leopard_em"] = {
+        "zeta": [5, 4, 3, 2, 1],
+        "alpha": ["a", "b", "c", "d", "e"],
+    }
+    return particles
 
 
 @pytest.fixture
 def spa() -> ParticleSet:
-    stack = RNG.normal(size=(6, 8, 8)).astype(np.float32)
-    return ParticleSet.create(
-        [
-            ColumnGroup.create("image", {}, IMAGE),
-            ColumnGroup.create(
-                "ctf",
-                {
-                    "defocus_u": [1e4] * 6,
-                    "defocus_v": [1e4] * 6,
-                    "astigmatism_angle": [0.0] * 6,
-                },
-            ),
-            ColumnGroup.create("optics", {"group": [0] * 6}),
-            ColumnGroup.create("shift", {"x": np.linspace(-1, 1, 6), "y": np.zeros(6)}),
-            ColumnGroup.create("split", {"half_set": [0, 1, 0, 1, 0, 1]}),
-        ],
-        arrays={"image": stack},
-        tables=[optics()],
+    particles = ParticleSet(
+        6,
+        micrographs=[MicrographRef(name="stack", optics_group="og1")],
+        optics_groups=[OPTICS],
     )
+    particles["source/micrograph"] = ["stack"] * 6
+    particles.set_group("image", {"pixel_size": [1.06] * 6, "size": [8] * 6}, IMAGE)
+    particles["arrays/image"] = RNG.normal(size=(6, 8, 8)).astype(np.float32)
+    particles["ctf"] = {
+        "defocus_u": [1e4] * 6,
+        "defocus_v": [1e4] * 6,
+        "astigmatism_angle": [0.0] * 6,
+    }
+    particles["shift"] = {"x": np.linspace(-1, 1, 6), "y": np.zeros(6)}
+    particles["split/half_set"] = [0, 1, 0, 1, 0, 1]
+    return particles
 
 
 # ---------------------------------------------------------------------------
-# Creation
+# Building and changing sets
 # ---------------------------------------------------------------------------
 
 
-def test_create_fills_schema_metadata(two_dtm: ParticleSet) -> None:
+def test_assignment_fills_schema_metadata(two_dtm: ParticleSet) -> None:
     position = two_dtm.position
     assert position.meta is None
     assert position.columns["x"].units == "pixel"
-    assert position["x"].dtype == np.float64
+    assert two_dtm["position/x"].dtype == np.float64
     assert two_dtm.ids.dtype == np.uint64
-    assert list(two_dtm.groups) == [
-        "source",
-        "position",
-        "pose",
-        "ctf",
-        "optics",
-        "ext.leopard_em",
-    ]
+    source = two_dtm.source.columns["micrograph"].values
+    assert isinstance(source, Categorical)  # names are stored compactly
+    assert two_dtm.check() == []
 
 
 def test_default_ids_and_shape(spa: ParticleSet, two_dtm: ParticleSet) -> None:
     assert list(spa.ids) == list(range(6))
-    assert spa.shape is StackShape.IMAGES
+    assert spa.shape is StackShape.BOTH or spa.shape is StackShape.IMAGES
     assert two_dtm.shape is StackShape.COORDINATES
+    with pytest.raises(SchemaError, match="pass n or ids"):
+        ParticleSet()
 
 
 def test_require_names_missing_groups(spa: ParticleSet) -> None:
     spa.require("image", "ctf")
-    with pytest.raises(MissingGroupError, match=r"lacks groups \['pose', 'source'\]"):
-        spa.require("pose", "ctf", "source")
+    with pytest.raises(MissingGroupError, match=r"lacks groups \['pose', 'class'\]"):
+        spa.require("pose", "ctf", "class")
     with pytest.raises(MissingGroupError):
         _ = spa.pose
     assert not spa.has("pose")
 
 
-def test_integers_are_widened_floats_are_not_truncated() -> None:
-    assert (
-        ColumnGroup.create("split", {"half_set": np.array([0, 1])})["half_set"].dtype
-        == np.int8
-    )
-    assert (
-        ColumnGroup.create("position", {"x": [1, 2], "y": [3, 4]})["x"].dtype
-        == np.float64
-    )
+def test_values_are_read_only_and_copied_in(two_dtm: ParticleSet) -> None:
+    with pytest.raises(ValueError, match="read-only"):
+        two_dtm["position/x"][0] = 1.0
+    phi = np.array([1.0, 2, 3, 4, 5])
+    two_dtm["pose/phi"] = phi
+    phi[0] = 99.0
+    assert two_dtm["pose/phi"][0] == 1.0
+
+
+def test_set_replace_and_delete(two_dtm: ParticleSet) -> None:
+    two_dtm["pose/phi"] = np.zeros(5)
+    assert two_dtm["pose/theta"].tolist() == [90.0] * 5  # rest of the group kept
+    two_dtm["class/label"] = [0, 1, 0, 1, 0]
+    assert "class/label" in two_dtm
+    del two_dtm["class/label"]
+    assert "class" in two_dtm
+    assert "class/label" not in two_dtm
+    del two_dtm["ext.leopard_em"]
+    assert not two_dtm.has("ext.leopard_em")
+    two_dtm["pose"] = two_dtm.pose  # a ColumnGroup can be set back
+    with pytest.raises(SchemaError, match="cannot be set as"):
+        two_dtm["shift"] = two_dtm.pose
+
+
+def test_metadata_is_set_and_kept(two_dtm: ParticleSet) -> None:
+    two_dtm.set_group("pick", {"score": [0.1] * 5}, BLOB)
+    two_dtm["pick"] = {"score": [0.2] * 5}
+    assert two_dtm.meta["pick"] == BLOB  # kept when the columns are replaced
+    with pytest.raises(SchemaError, match="needs a PickScore"):
+        two_dtm.meta["pick"] = IMAGE
+    with pytest.raises(SchemaError, match="has no metadata"):
+        two_dtm.meta["pose"] = BLOB
+
+
+def test_integers_are_widened_floats_are_not_truncated(two_dtm: ParticleSet) -> None:
+    two_dtm["split/half_set"] = np.array([0, 1, 0, 1, 0])
+    assert two_dtm["split/half_set"].dtype == np.int8
     with pytest.raises(SchemaError, match="must be int64"):
-        ColumnGroup.create("class", {"label": [0.5, 1.0]})
+        two_dtm["class/label"] = [0.5] * 5
     with pytest.raises(SchemaError, match="outside the int8 range"):
-        ColumnGroup.create("split", {"half_set": [0, 300]})
+        two_dtm["split/half_set"] = [0, 300, 0, 0, 0]
 
 
 @pytest.mark.parametrize(
-    ("name", "columns", "meta", "error", "message"),
+    ("key", "value", "message"),
     [
-        ("position", {"x": [1.0]}, None, SchemaError, r"missing columns \['y'\]"),
-        (
-            "position",
-            {"x": [1.0], "y": [1.0], "w": [0.0]},
-            None,
-            SchemaError,
-            "no columns",
-        ),
-        (
-            "position",
-            {"x": [1.0, 2.0], "y": [1.0]},
-            None,
-            SchemaError,
-            "differ in length",
-        ),
-        ("rln", {"x": [1.0]}, None, SchemaError, "not a standard group"),
-        ("image", {}, None, SchemaError, "needs its ImageState"),
-        ("pick", {"score": [1.0]}, None, SchemaError, "needs its PickScore"),
-        ("pick", {"score": [1.0]}, IMAGE, SchemaError, "needs a PickScore"),
-        ("shift", {"x": [0.0], "y": [0.0]}, BLOB, SchemaError, "has no metadata"),
-        ("ext.relion", {"a": [0.0]}, BLOB, SchemaError, "has no metadata"),
-        (
-            "class",
-            {"label": np.ma.MaskedArray([1], mask=[True])},
-            None,
-            SchemaError,
-            "not nullable",
-        ),
-        ("position", {"x": [[1.0]], "y": [[1.0]]}, None, SchemaError, "1D"),
+        ("position/w", [0.0] * 5, "has no column 'w'"),
+        ("position/x", [1.0, 2.0], "has 2 rows, expected 5"),
+        ("rln/x", [1.0] * 5, "not a standard group"),
+        ("class/label", np.ma.MaskedArray([1] * 5, mask=[True] * 5), "not nullable"),
+        ("position/x", [[1.0]] * 5, "1D"),
+        ("position", {"x": [1.0] * 5, "y": [1.0] * 4}, "differ in length"),
+        ("id", [0] * 5, "cannot set"),
+        ("arrays/image", np.zeros((4, 2, 2)), "has 4 rows"),
     ],
 )
-def test_group_creation_errors(
-    name: str,
-    columns: dict[str, object],
-    meta: v.Metadata | None,
-    error: type[Exception],
-    message: str,
+def test_values_are_checked_as_they_enter(
+    two_dtm: ParticleSet, key: str, value: object, message: str
 ) -> None:
-    with pytest.raises(error, match=message):
-        ColumnGroup.create(name, columns, meta)
-
-
-def test_nullable_columns_accept_masked_or_plain_values() -> None:
-    image_size = optics()["image_size"]
-    assert isinstance(image_size, np.ma.MaskedArray)
-    paths = ColumnGroup.create(
-        "micrographs",
-        {
-            "name": ["m"],
-            "path": ["m.mrc"],
-            "height": [1],
-            "width": [1],
-            "pixel_size": [1.0],
-        },
-        v.MicrographsMeta(checksum_algorithm=v.ChecksumAlgorithm.NONE),
-        table=True,
-    )
-    assert paths["path"].tolist() == ["m.mrc"]  # plain list accepted
-
-
-def test_string_columns_accept_categoricals() -> None:
-    paths = Categorical.from_values(["stack_a.mrcs", "stack_a.mrcs", "stack_b.mrcs"])
-    image = ColumnGroup.create("image", {"path": paths, "index": [0, 1, 0]}, IMAGE)
-    assert image.columns["path"].values == paths
-    assert image["path"].tolist() == ["stack_a.mrcs", "stack_a.mrcs", "stack_b.mrcs"]
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"ids": [1, 1, 2, 3, 4]}, "unique"),
-        ({"ids": [-1, 1, 2, 3, 4]}, "outside the uint64 range"),
-        ({"tables": [optics()]}, "requires table '/micrographs'"),
-        (
-            {"tables": [micrographs(["mic_7"]), optics()]},
-            r"source/micrograph must index rows of /micrographs \(0..0\)",
-        ),
-    ],
-)
-def test_set_creation_errors(
-    two_dtm: ParticleSet, kwargs: dict[str, object], message: str
-) -> None:
-    arguments: dict[str, object] = {
-        "ids": two_dtm.ids,
-        "tables": list(two_dtm.tables.values()),
-    }
-    arguments.update(kwargs)
     with pytest.raises(SchemaError, match=message):
-        ParticleSet.create(two_dtm.groups.values(), **arguments)  # type: ignore[arg-type]
+        two_dtm[key] = value
 
 
-def test_shift_requires_optics() -> None:
-    with pytest.raises(SchemaError, match="'shift' requires group 'optics'"):
-        ParticleSet.create([ColumnGroup.create("shift", {"x": [0.0], "y": [0.0]})])
+def test_string_columns_accept_categoricals(spa: ParticleSet) -> None:
+    paths = Categorical.from_values(["a.mrcs", "a.mrcs", "b.mrcs"] * 2)
+    spa["image/path"] = paths
+    spa["image/index"] = [0, 1, 0] * 2
+    assert spa.image.columns["path"].values == paths
+    assert spa["image/path"].tolist() == ["a.mrcs", "a.mrcs", "b.mrcs"] * 2
 
 
-def test_image_group_needs_paths_or_embedded_images() -> None:
-    with pytest.raises(SchemaError, match="needs arrays\\['image'\\]"):
-        ParticleSet.create([ColumnGroup.create("image", {}, IMAGE)], ids=[0])
-    with pytest.raises(SchemaError, match="both path and index"):
-        ParticleSet.create([ColumnGroup.create("image", {"path": ["a"]}, IMAGE)])
+# ---------------------------------------------------------------------------
+# Rules about the whole set
+# ---------------------------------------------------------------------------
 
 
-def test_group_length_must_match(two_dtm: ParticleSet) -> None:
-    with pytest.raises(SchemaError, match="has 2 rows, expected 5"):
-        ParticleSet(
-            two_dtm.id,
-            {
-                **two_dtm.groups,
-                "split": ColumnGroup.create("split", {"half_set": [0, 1]}),
-            },
-            tables=two_dtm.tables,
-        )
+def test_incomplete_groups_are_reported(two_dtm: ParticleSet) -> None:
+    del two_dtm["position/y"]
+    two_dtm["pick/score"] = [1.0] * 5
+    assert messages(two_dtm) == [
+        "/particles/position: missing required columns ['y']",
+        "/particles/pick: needs its PickScore",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (
+            lambda p: p.micrographs.remove("mic_8"),
+            "/particles/source/micrograph: micrographs ['mic_8'] are not in "
+            "/micrographs",
+        ),
+        (
+            lambda p: p.optics_groups.remove("og1"),
+            "/micrographs: optics group 'og1' of 'mic_7' is not defined",
+        ),
+        (
+            lambda p: p.optics_groups.update("og1", voltage=None),
+            "/particles/ctf: micrographs ['mic_7', 'mic_8'] have no optics group",
+        ),
+        (
+            lambda p: p.micrographs.update("mic_8", path="mic_7.mrc"),
+            "/micrographs: micrographs ['mic_7', 'mic_8'] share a path",
+        ),
+        (lambda p: p.__delitem__("source"), "/particles/position: requires group"),
+    ],
+)
+def test_set_rules(
+    two_dtm: ParticleSet, change: object, message: str, tmp_path: Path
+) -> None:
+    change(two_dtm)  # type: ignore[operator]
+    assert any(m.startswith(message) for m in messages(two_dtm)), messages(two_dtm)
+    with pytest.raises(SchemaError, match="/"):
+        two_dtm.write(tmp_path / "never.h5")
+    assert not (tmp_path / "never.h5").exists()
+
+
+def test_duplicate_ids_are_reported() -> None:
+    assert messages(ParticleSet(ids=[1, 1])) == ["/particles/id: 1 duplicate ids"]
+    with pytest.raises(SchemaError, match="outside the uint64 range"):
+        ParticleSet(ids=[-1, 1])
+
+
+def test_image_rules(spa: ParticleSet) -> None:
+    spa["image/path"] = ["a.mrcs"] * 6
+    assert "/particles/image: needs both path and index, or neither" in messages(spa)
+    del spa["image/path"]
+    spa["image/size"] = [9] * 6
+    assert "/particles/image/size: differs from the images' 8" in messages(spa)
+    del spa["arrays/image"]
+    assert "/particles/image: without path and index needs arrays/image" in messages(
+        spa
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tables
+# ---------------------------------------------------------------------------
+
+
+def test_tables_merge_records_by_name(two_dtm: ParticleSet) -> None:
+    two_dtm.micrographs.add(MicrographRef(name="mic_7", checksum="abc"))
+    assert two_dtm.micrographs["mic_7"].checksum == "abc"  # filled in
+    assert two_dtm.micrographs["mic_7"].path == "mic_7.mrc"  # kept
+    with pytest.raises(SchemaError, match="differ"):
+        two_dtm.micrographs.add(mic("mic_7", height=2048))
+    two_dtm.micrographs.add(mic("mic_7", height=2048), replace=True)
+    assert two_dtm.micrographs["mic_7"].height == 2048
+    with pytest.raises(SchemaError, match="differs"):
+        two_dtm.optics_groups.add(OpticsGroup(name="og1", voltage=200.0))
+    with pytest.raises(KeyError, match="has no 'og2'"):
+        two_dtm.optics_groups["og2"]
+
+
+def test_micrograph_pixel_sizes(two_dtm: ParticleSet) -> None:
+    np.testing.assert_array_equal(two_dtm.micrograph_pixel_sizes(), [1.06] * 5)
+    two_dtm.optics_groups.update("og1", pixel_size=None)
+    assert np.isnan(two_dtm.micrograph_pixel_sizes()).all()
 
 
 # ---------------------------------------------------------------------------
@@ -290,20 +302,29 @@ def test_round_trip_is_lazy_and_exact(two_dtm: ParticleSet, tmp_path: Path) -> N
         particles = f.particles()
         assert not particles.position.columns["x"].is_loaded
         assert particles.n == 5
-        assert list(particles.groups) == list(two_dtm.groups)
+        assert set(particles.groups) == set(two_dtm.groups)
         for name, group in two_dtm.groups.items():
             read = particles.groups[name]
             assert read.meta == group.meta
-            assert list(read.columns) == list(
-                group.columns
-            )  # order kept, not alphabetical
+            assert list(read.columns) == list(group.columns)  # order kept
             for column in group.columns:
                 np.testing.assert_array_equal(read[column], group[column])
                 assert read.columns[column].units == group.columns[column].units
         np.testing.assert_array_equal(particles.ids, two_dtm.ids)
-        assert particles.table("micrographs")["name"].tolist() == ["mic_7", "mic_8"]
-        assert np.ma.getmaskarray(particles.table("optics")["image_size"]).all()
+        assert list(particles.micrographs) == list(two_dtm.micrographs)
+        assert list(particles.optics_groups) == [OPTICS]
         assert particles.provenance == two_dtm.provenance
+        assert set(f.h5) == {"particles", "micrographs", "optics_groups", "provenance"}
+
+
+def test_unknown_values_round_trip(two_dtm: ParticleSet, tmp_path: Path) -> None:
+    two_dtm.optics_groups.add(OpticsGroup(name="og2"))
+    two_dtm.micrographs.update("mic_8", height=None)
+    two_dtm.write(tmp_path / "a.h5")
+    with EMFile.open(tmp_path / "a.h5") as f:
+        particles = f.particles()
+        assert particles.optics_groups["og2"] == OpticsGroup(name="og2")
+        assert particles.micrographs["mic_8"].height is None
 
 
 def test_embedded_images_round_trip(spa: ParticleSet, tmp_path: Path) -> None:
@@ -314,7 +335,7 @@ def test_embedded_images_round_trip(spa: ParticleSet, tmp_path: Path) -> None:
         assert images.shape == (6, 8, 8)
         assert not images.is_loaded
         np.testing.assert_array_equal(
-            images.take([5, 0]).values, spa.arrays["image"].to_numpy()[[5, 0]]
+            images.take([5, 0]).values, spa["arrays/image"][[5, 0]]
         )
         assert particles.image.meta == IMAGE
         assert f.h5["particles/arrays/image"].compression == "gzip"
@@ -324,15 +345,15 @@ def test_select_from_file_stays_lazy(spa: ParticleSet, tmp_path: Path) -> None:
     spa.write(tmp_path / "spa.h5")
     with EMFile.open(tmp_path / "spa.h5") as f:
         particles = f.particles()
-        half = particles.select(particles.split["half_set"] == 1)
+        half = particles.select(particles["split/half_set"] == 1)
         assert not half.arrays["image"].is_loaded
         assert not half.shift.columns["x"].is_loaded
         np.testing.assert_array_equal(half.ids, [1, 3, 5])
         np.testing.assert_array_equal(
-            half.arrays["image"].values, spa.arrays["image"].to_numpy()[[1, 3, 5]]
+            half.arrays["image"].values, spa["arrays/image"][[1, 3, 5]]
         )
         np.testing.assert_array_equal(
-            half.select([2, 0]).shift["x"], spa.shift["x"][[5, 1]]
+            half.select([2, 0])["shift/x"], spa["shift/x"][[5, 1]]
         )
         assert half.provenance.history[-1].name == "select"
 
@@ -344,19 +365,13 @@ def test_rewrite_lazy_set(
     rows: list[int] | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "emdata.columns._COPY_CHUNK_BYTES", 8 * 8 * 4
-    )  # one image per chunk
+    monkeypatch.setattr("emdata.columns._COPY_CHUNK_BYTES", 8 * 8 * 4)  # one image
     spa.write(tmp_path / "a.h5")
     with EMFile.open(tmp_path / "a.h5") as f:
         particles = f.particles()
         subset = particles if rows is None else particles.select(rows)
         subset.write(tmp_path / "b.h5")
-    expected = (
-        spa.arrays["image"].to_numpy()
-        if rows is None
-        else spa.arrays["image"].to_numpy()[rows]
-    )
+    expected = spa["arrays/image"] if rows is None else spa["arrays/image"][rows]
     with EMFile.open(tmp_path / "b.h5") as f:
         np.testing.assert_array_equal(f.particles().arrays["image"].values, expected)
 
@@ -386,13 +401,24 @@ def test_non_emdata_file_is_rejected(tmp_path: Path) -> None:
         EMFile.open(tmp_path / "x.h5")
 
 
-def test_invalid_metadata_on_disk_is_rejected(spa: ParticleSet, tmp_path: Path) -> None:
+def test_problems_on_disk_are_rejected_unless_unchecked(
+    spa: ParticleSet, tmp_path: Path
+) -> None:
     path = tmp_path / "a.h5"
     spa.write(path)
     with h5py.File(path, "a") as f:
         write_attrs(f["particles/image"], {"contrast": "glowing"})
-    with EMFile.open(path) as f, pytest.raises(ValueError, match="contrast"):
+        f["particles"].create_group("pick")  # no score, no metadata
+    with EMFile.open(path) as f, pytest.raises(SchemaError, match="contrast"):
         f.particles()
+    with h5py.File(path, "a") as f:
+        write_attrs(f["particles/image"], {"contrast": "dark_particles"})
+    with EMFile.open(path) as f:
+        with pytest.raises(SchemaError, match="needs its PickScore"):
+            f.particles()
+        particles = f.particles(check=False)  # read anyway, to repair
+        del particles["pick"]
+        particles.write(tmp_path / "fixed.h5")
 
 
 def test_unknown_groups_from_newer_writers_are_kept(
@@ -416,63 +442,52 @@ def test_unknown_groups_from_newer_writers_are_kept(
 # ---------------------------------------------------------------------------
 
 
-def test_concat_merges_tables_and_remaps_indices(two_dtm: ParticleSet) -> None:
-    # Second set shares micrograph 8 and adds micrograph 9; optics rows identical.
-    other = ParticleSet.create(
-        [g.take([0, 1]) for g in two_dtm.groups.values()],
-        ids=[200, 201],
-        tables=[micrographs(["mic_9", "mic_8"]), optics()],
-    )
-    merged = two_dtm.concat(other)
+def test_copy_and_select_are_independent(two_dtm: ParticleSet) -> None:
+    copy = two_dtm.copy()
+    copy["pose/phi"] = np.ones(5)
+    copy.micrographs.remove("mic_7")
+    assert two_dtm["pose/phi"][1] == 10.0
+    assert "mic_7" in two_dtm.micrographs
+    subset = two_dtm.select([0])
+    subset.optics_groups.update("og1", voltage=200.0)
+    assert two_dtm.optics_groups["og1"].voltage == 300.0
+
+
+def test_concat_merges_tables_by_name(two_dtm: ParticleSet) -> None:
+    other = two_dtm.select([0, 1])
+    other.micrographs.add(mic("mic_9"))
+    other["source/micrograph"] = ["mic_9", "mic_8"]
+    merged = two_dtm.concat(other, renumber_ids=True)
     assert merged.n == 7
-    assert merged.table("micrographs")["name"].tolist() == ["mic_7", "mic_8", "mic_9"]
-    assert merged.table("optics").n == 1
-    # other's rows 0 and 1 pointed at its micrographs 9 and 8.
-    assert merged.source["micrograph"].tolist() == [0, 1, 0, 1, 1, 2, 1]
-    assert merged.groups["ext.leopard_em"]["alpha"].tolist() == [
-        "a",
-        "b",
-        "c",
-        "d",
-        "e",
-        "a",
-        "b",
-    ]
+    assert merged.micrographs.names == ["mic_7", "mic_8", "mic_9"]
+    assert len(merged.optics_groups) == 1
+    assert merged["source/micrograph"].tolist()[-2:] == ["mic_9", "mic_8"]
+    assert merged["ext.leopard_em/alpha"].tolist() == list("abcdeab")
     assert merged.provenance.history[-1].name == "concat"
-    assert merged.provenance.producer is None
+    assert merged.check() == []
 
 
 def test_concat_rejects_conflicts(two_dtm: ParticleSet) -> None:
     with pytest.raises(SchemaError, match="ids are not unique"):
         two_dtm.concat(two_dtm)
-    renamed = ParticleSet.create(
-        two_dtm.groups.values(),
-        ids=[1, 2, 3, 4, 5],
-        tables=[micrographs(["mic_7", "mic_8"], height=2048), optics()],
-    )
-    with pytest.raises(SchemaError, match="micrographs named 'mic_7' differ"):
-        two_dtm.concat(renamed)
-    split_only = ParticleSet.create(
-        [ColumnGroup.create("split", {"half_set": [0]})], ids=[999]
-    )
+    other = two_dtm.copy()
+    other.micrographs.add(mic("mic_7", height=2048), replace=True)
+    with pytest.raises(SchemaError, match="micrographs 'mic_7' differs"):
+        two_dtm.concat(other, renumber_ids=True)
+    split_only = ParticleSet(1)
+    split_only["split/half_set"] = [0]
     with pytest.raises(SchemaError, match="groups differ"):
         two_dtm.concat(split_only)
 
 
 def test_concat_embedded_images(spa: ParticleSet) -> None:
-    other = ParticleSet.create(
-        [g.take([0]) for g in spa.groups.values()],
-        ids=[50],
-        arrays={"image": spa.arrays["image"].to_numpy()[:1]},
-        tables=[optics()],
-    )
-    merged = spa.concat(other)
+    merged = spa.concat(spa.select([0]), renumber_ids=True)
     assert merged.arrays["image"].shape == (7, 8, 8)
 
 
 def test_by_micrograph(two_dtm: ParticleSet) -> None:
     groups = {m: p.ids.tolist() for m, p in two_dtm.by_micrograph()}
-    assert groups == {0: [100, 102], 1: [101, 103, 104]}
+    assert groups == {"mic_7": [100, 102], "mic_8": [101, 103, 104]}
 
 
 def test_pose_rotation(two_dtm: ParticleSet) -> None:
@@ -488,4 +503,5 @@ def test_to_dataframe(two_dtm: ParticleSet) -> None:
     frame = two_dtm.to_dataframe()
     assert list(frame.columns[:3]) == ["id", "source/micrograph", "position/x"]
     assert frame["ext.leopard_em/alpha"].tolist() == ["a", "b", "c", "d", "e"]
+    assert frame["source/micrograph"].tolist()[:2] == ["mic_7", "mic_8"]
     assert len(frame) == 5

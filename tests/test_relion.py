@@ -9,7 +9,7 @@ import pytest
 import starfile
 
 from conftest import Download
-from emdata import ColumnGroup, EMFile, MicrographRef, ParticleSet, StackShape
+from emdata import EMFile, MicrographRef, OpticsGroup, StackShape
 from emdata import metadata as v
 from emdata.converters import relion
 from emdata.errors import SchemaError
@@ -119,7 +119,6 @@ def test_read_relion5(relion5: Path) -> None:
         "shift",
         "pose",
         "ctf",
-        "optics",
         "split",
         "class",
         "pick",
@@ -152,20 +151,28 @@ def test_read_relion5(relion5: Path) -> None:
 
 def test_relion5_micrographs_and_optics(relion5: Path) -> None:
     particles = relion.read(relion5)
-    refs = MicrographRef.from_table(particles.table("micrographs"))
+    refs = list(particles.micrographs)
     assert [r.name for r in refs] == [
         "FoilHole_353510_Data_342200_1_20250401_174947_EER",
         "FoilHole_353511_Data_342200_6_20250401_175002_EER",
     ]
     assert refs[0].path is not None
     assert refs[0].path.startswith("MotionCorr/job003/Movies/")
-    assert not refs[0].is_complete  # RELION does not record the shape
-    np.testing.assert_array_equal(np.bincount(particles.source["micrograph"]), [11, 6])
+    assert refs[0].height is None  # RELION does not record the shape
+    assert {r.optics_group for r in refs} == {"opticsGroup1"}
+    _, counts = np.unique(particles["source/micrograph"], return_counts=True)
+    assert counts.tolist() == [11, 6]
 
-    optics = particles.table("optics")
-    assert optics["pixel_size"].tolist() == [0.89]
-    assert optics["image_size"].tolist() == [448]
-    assert particles.optics["group"].tolist() == [0] * 17
+    (group,) = particles.optics_groups
+    assert group == OpticsGroup(
+        name="opticsGroup1",
+        voltage=100.0,
+        spherical_aberration=1.6,
+        amplitude_contrast=0.1,
+    )  # the micrograph pixel size is not in particle files
+    assert set(particles["image/pixel_size"]) == {0.89}
+    assert set(particles["image/size"]) == {448}
+    assert "rlnMicrographOriginalPixelSize" in particles.group("ext.relion_optics")
 
 
 def test_relion5_assumed_image_state(relion5: Path) -> None:
@@ -196,16 +203,33 @@ def test_relion5_stated_image_state(relion5: Path) -> None:
     assert not stated.assumed
 
 
-def test_relion5_known_micrographs(relion5: Path) -> None:
+def test_relion5_with_its_micrograph_file(relion5: Path, tmp_path: Path) -> None:
     name = "FoilHole_353510_Data_342200_1_20250401_174947_EER"
-    known = MicrographRef(name=name, height=4096, width=4096, pixel_size=0.89)
-    refs = MicrographRef.from_table(
-        relion.read(relion5, micrographs=[known]).table("micrographs")
+    starfile.write(
+        {
+            "optics": pd.DataFrame(
+                {
+                    "rlnOpticsGroupName": ["opticsGroup1"],
+                    "rlnOpticsGroup": [1],
+                    "rlnVoltage": [300.0],
+                    "rlnSphericalAberration": [2.7],
+                    "rlnAmplitudeContrast": [0.1],
+                    "rlnMicrographPixelSize": [0.89],
+                }
+            ),
+            "micrographs": pd.DataFrame(
+                {"rlnMicrographName": [f"/data/{name}.mrc"], "rlnOpticsGroup": [1]}
+            ),
+        },
+        tmp_path / "micrographs.star",
     )
-    assert refs[0].is_complete
-    assert refs[0].shape == (4096, 4096)
-    assert refs[0].path is not None
-    assert not refs[1].is_complete
+    particles = relion.read(relion5, micrographs=tmp_path / "micrographs.star")
+    assert particles.optics_groups["opticsGroup1"].pixel_size == 0.89
+    assert particles.micrographs[name].path == f"/data/{name}.mrc"
+    assert {s.role for s in particles.provenance.sources} == {
+        "relion_particles",
+        "relion_micrographs",
+    }
 
 
 def test_relion5_is_a_valid_emdata_file(relion5: Path, tmp_path: Path) -> None:
@@ -264,9 +288,18 @@ def test_minimal_file(tmp_path: Path) -> None:
         {"rlnImageName": ["000003@a.mrcs"], "rlnOpticsGroup": [1]},
     )
     particles = relion.read(path)
-    assert set(particles.groups) == {"image", "optics"}
+    assert set(particles.groups) == {"image", "source"}
     assert particles.image["index"].tolist() == [2]
     assert particles.shape is StackShape.IMAGES
+    # One name-only micrograph per stack, in the file's optics group.
+    assert list(particles.micrographs) == [
+        MicrographRef(name="a", optics_group="opticsGroup1")
+    ]
+    assert particles.check() == []
+    relion.write(particles, tmp_path / "out.star")
+    written = blocks(tmp_path / "out.star")
+    assert list(written["particles"].columns) == ["rlnImageName", "rlnOpticsGroup"]
+    assert written["optics"]["rlnOpticsGroupName"].tolist() == ["opticsGroup1"]
 
 
 def test_partial_groups_go_to_the_extension(tmp_path: Path) -> None:
@@ -331,16 +364,40 @@ def test_embedded_images_cannot_be_written(tmp_path: Path) -> None:
         tmp_path / "p.star", {"rlnImageName": ["1@a.mrcs"], "rlnOpticsGroup": [1]}
     )
     particles = relion.read(path)
-    embedded = ParticleSet.create(
-        [
-            ColumnGroup.create("image", {}, particles.image.meta),
-            particles.optics,
-        ],
-        arrays={"image": np.zeros((1, 4, 4), np.float32)},
-        tables=particles.tables.values(),
-    )
+    particles["arrays/image"] = np.zeros((1, 64, 64), np.float32)
+    del particles["image/path"]
+    del particles["image/index"]
     with pytest.raises(SchemaError, match="stacks on disk"):
-        relion.write(embedded, tmp_path / "out.star")
+        relion.write(particles, tmp_path / "out.star")
+
+
+def test_micrographs_need_one_optics_group(tmp_path: Path) -> None:
+    path = write_star(
+        tmp_path / "p.star",
+        {
+            "rlnImageName": ["1@a.mrcs", "2@a.mrcs"],
+            "rlnOpticsGroup": [1, 2],
+            "rlnMicrographName": ["mic.mrc", "mic.mrc"],
+        },
+        rlnOpticsGroup=[1, 2],
+        rlnVoltage=[300.0, 300.0],
+        rlnSphericalAberration=[2.7, 2.7],
+        rlnAmplitudeContrast=[0.1, 0.1],
+        rlnImagePixelSize=[1.0, 1.0],
+        rlnImageSize=[64, 64],
+    )
+    with pytest.raises(SchemaError, match="'mic' differ in optics group"):
+        relion.read(path)
+
+
+def test_per_particle_optics_cannot_be_written(tmp_path: Path) -> None:
+    path = write_star(
+        tmp_path / "p.star", {"rlnImageName": ["1@a.mrcs"], "rlnOpticsGroup": [1]}
+    )
+    particles = relion.read(path)
+    particles["optics/pixel_size"] = [1.01]
+    with pytest.raises(SchemaError, match="no per-particle optics"):
+        relion.write(particles, tmp_path / "out.star")
 
 
 # ---------------------------------------------------------------------------
@@ -350,13 +407,22 @@ def test_embedded_images_cannot_be_written(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", ["micrographs_ctf.star", "corrected_micrographs.star"])
 def test_read_micrographs(project: Path, name: str) -> None:
-    refs = relion.read_micrographs(project / name)
+    refs, groups = relion.read_micrographs(project / name)
     assert len(refs) == 24
     assert refs[0] == MicrographRef(
         name="20170629_00021_frameImage",
         path="MotionCorr/job002/Movies/20170629_00021_frameImage.mrc",
-        pixel_size=0.885,
+        optics_group="opticsGroup1",
     )
+    assert groups == [
+        OpticsGroup(
+            name="opticsGroup1",
+            voltage=200.0,
+            spherical_aberration=1.4,
+            amplitude_contrast=0.1,
+            pixel_size=0.885,
+        )
+    ]
 
 
 def test_read_coordinates(project: Path) -> None:
@@ -375,18 +441,19 @@ def test_read_coordinates(project: Path) -> None:
     )
     # LoG picking writes rlnClassNumber = 0: no class, kept as is.
     assert set(picks.group("ext.relion")["rlnClassNumber"]) == {0}
-    (ref,) = MicrographRef.from_table(picks.table("micrographs"))
-    assert (ref.name, ref.path, ref.pixel_size) == (
+    (ref,) = picks.micrographs
+    assert (ref.name, ref.path, ref.optics_group) == (
         "20170629_00049_frameImage",
         MICROGRAPH,
         None,
     )
+    assert len(picks.optics_groups) == 0
 
 
 def test_read_coordinates_with_ctf(project: Path, tmp_path: Path) -> None:
     picks = relion.read_coordinates(
         project / "AutoPick/job004/autopick.star",
-        ctf=project / "micrographs_ctf.star",
+        micrographs=project / "micrographs_ctf.star",
         root=project,
     )
     micrographs = blocks(project / "micrographs_ctf.star")["micrographs"]
@@ -394,16 +461,14 @@ def test_read_coordinates_with_ctf(project: Path, tmp_path: Path) -> None:
     assert set(picks.ctf["defocus_u"]) == {row["rlnDefocusU"]}
     assert set(picks.ctf["astigmatism_angle"]) == {row["rlnDefocusAngle"]}
 
-    optics = picks.table("optics")
-    assert optics["pixel_size"].tolist() == [0.885]
-    assert optics["voltage"].tolist() == [200.0]
-    assert np.ma.is_masked(optics["image_size"])
-    (ref,) = MicrographRef.from_table(picks.table("micrographs"))
-    assert ref.pixel_size == 0.885
-    assert "rlnMtfFileName" in picks.group("ext.relion_optics")
+    (ref,) = picks.micrographs
+    assert ref.optics_group == "opticsGroup1"
+    group = picks.optics_groups["opticsGroup1"]
+    assert (group.pixel_size, group.voltage) == (0.885, 200.0)
+    np.testing.assert_array_equal(picks.micrograph_pixel_sizes(), 0.885)
 
     roles = {s.role for s in picks.provenance.sources}
-    assert roles == {"relion_coordinates", "relion_micrographs_ctf"}
+    assert roles == {"relion_coordinates", "relion_micrographs"}
     picks.write(tmp_path / "picks.h5")
     assert validate(tmp_path / "picks.h5").ok
 
@@ -413,7 +478,7 @@ def test_write_coordinates_round_trip(
 ) -> None:
     picks = relion.read_coordinates(
         project / "AutoPick/job004/autopick.star",
-        ctf=project / "micrographs_ctf.star",
+        micrographs=project / "micrographs_ctf.star",
         root=project,
     )
     monkeypatch.chdir(project)  # RELION paths are relative to the project
@@ -443,7 +508,7 @@ def test_write_coordinates_round_trip(
 def test_picks_with_ctf_as_a_particle_file(project: Path, tmp_path: Path) -> None:
     picks = relion.read_coordinates(
         project / "AutoPick/job004/autopick.star",
-        ctf=project / "micrographs_ctf.star",
+        micrographs=project / "micrographs_ctf.star",
         root=project,
     )
     relion.write(picks, tmp_path / "picks.star")
@@ -459,7 +524,7 @@ def test_micrograph_missing_from_ctf(project: Path) -> None:
     with pytest.raises(SchemaError, match="20170629_00049_frameImage"):
         relion.read_coordinates(
             project / "AutoPick/job004/autopick.star",
-            ctf=project / "few_ctf.star",
+            micrographs=project / "few_ctf.star",
             root=project,
         )
 

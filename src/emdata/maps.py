@@ -1,7 +1,9 @@
 """Micrograph maps: per-pixel fields computed on one micrograph.
 
 Each :class:`MicrographMaps` is self-contained: it names its micrograph with a
-:class:`~emdata.micrographs.MicrographRef` and needs no particle set. A file holds
+:class:`~emdata.micrographs.MicrographRef`, carries that micrograph's
+:class:`~emdata.micrographs.OpticsGroup` (and so its pixel size), and needs no particle
+set. A file holds
 any number of them under ``/maps/<micrograph name>``. Storing the micrograph image
 itself is optional: it is a field like any other, on a grid with scale 1.
 """
@@ -24,19 +26,18 @@ from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
 from scipy.ndimage import maximum_filter
 from scipy.spatial import cKDTree
 
-from emdata.columns import ColumnGroup
 from emdata.errors import SchemaError
 from emdata.io import atomic_h5, read_attrs, write_attrs, write_column
 from emdata.metadata import Interpolation, PickScore, ScoreKind
-from emdata.micrographs import MicrographRef
+from emdata.micrographs import MicrographRef, OpticsGroup
 from emdata.particles import ParticleSet
 from emdata.provenance import Operation, Provenance
 from emdata.spec import write_root_attrs
 
 __all__ = ["Field", "FieldMeta", "FieldRole", "FieldSet", "Grid", "MicrographMaps"]
 
-MAPS_VERSION = "0.1.0"
 _STR = h5py.string_dtype(encoding="utf-8")
+_OPTICS = "optics."  # prefix of the optics group's attributes on a maps entry
 
 
 class Grid(BaseModel):
@@ -261,15 +262,21 @@ class MicrographMaps:
     """Fieldsets, scalars and provenance computed on one micrograph."""
 
     micrograph: MicrographRef
+    optics: OpticsGroup
     fieldsets: Mapping[str, FieldSet] = field(default_factory=dict)
     scalars: Mapping[str, Any] = field(default_factory=dict)
     provenance: Provenance = field(default_factory=Provenance)
 
     def __post_init__(self) -> None:
-        if not self.micrograph.is_complete:
+        name = self.micrograph.name
+        if self.micrograph.height is None or self.micrograph.width is None:
+            raise SchemaError(f"maps of micrograph {name!r} need its height and width")
+        if self.optics.pixel_size is None:
+            raise SchemaError(f"maps of micrograph {name!r} need its pixel size")
+        if self.micrograph.optics_group != self.optics.name:
             raise SchemaError(
-                f"maps of micrograph {self.micrograph.name!r} need its height, "
-                "width and pixel size"
+                f"micrograph {name!r} names optics group "
+                f"{self.micrograph.optics_group!r}, not {self.optics.name!r}"
             )
 
     # ------------------------------------------------------------------
@@ -342,20 +349,16 @@ class MicrographMaps:
                 "masked": mask is not None,
             },
         )
-        return ParticleSet.create(
-            [
-                ColumnGroup.create(
-                    "source", {"micrograph": np.zeros(n, dtype=np.int64)}
-                ),
-                ColumnGroup.create("position", {"x": x[keep], "y": y[keep]}),
-                ColumnGroup.create(
-                    "pick", {"score": sign * scores[rows, cols][keep]}, score
-                ),
-            ],
-            ids=np.arange(n, dtype=np.uint64),
-            tables=[MicrographRef.to_table([self.micrograph])],
+        picks = ParticleSet(
+            n,
+            micrographs=[self.micrograph],
+            optics_groups=[self.optics],
             provenance=self.provenance.with_operation(operation),
         )
+        picks["source/micrograph"] = [self.micrograph.name] * n
+        picks["position"] = {"x": x[keep], "y": y[keep]}
+        picks.set_group("pick", {"score": sign * scores[rows, cols][keep]}, score)
+        return picks
 
     # ------------------------------------------------------------------
     # Files
@@ -381,8 +384,12 @@ class MicrographMaps:
             entry,
             {
                 "kind": "micrograph_maps",
-                "version": MAPS_VERSION,
                 **self.micrograph.model_dump(mode="json", exclude_none=True),
+                **{
+                    f"{_OPTICS}{k}": v
+                    for k, v in self.optics.model_dump(exclude_none=True).items()
+                    if k != "name"
+                },
             },
         )
         fieldsets = entry.create_group("fieldsets")
@@ -396,12 +403,16 @@ class MicrographMaps:
     @classmethod
     def read_from(cls, entry: h5py.Group) -> MicrographMaps:
         """Read a ``/maps/<name>`` entry; field data stays lazy."""
-        micrograph = _read_micrograph_ref(entry)
+        micrograph, optics = _read_micrograph(entry)
+        missing = [m for m in ("fieldsets", "scalars", "provenance") if m not in entry]
+        if missing:
+            raise SchemaError(f"{entry.name} is missing {missing}")
         fieldsets = {
             name: FieldSet.read_from(node) for name, node in entry["fieldsets"].items()
         }
         provenance = Provenance.model_validate_json(entry["provenance"].asstr()[()])
-        return cls(micrograph, fieldsets, read_attrs(entry["scalars"]), provenance)
+        scalars = read_attrs(entry["scalars"])
+        return cls(micrograph, optics, fieldsets, scalars, provenance)
 
 
 def read_maps(file: h5py.File) -> dict[str, MicrographMaps]:
@@ -437,12 +448,17 @@ def _write_array(
         )
 
 
-def _read_micrograph_ref(entry: h5py.Group) -> MicrographRef:
-    """Check that ``entry`` is a maps entry and read its micrograph reference."""
+def _read_micrograph(entry: h5py.Group) -> tuple[MicrographRef, OpticsGroup]:
+    """Check that ``entry`` is a maps entry and read its micrograph and optics."""
     attrs = read_attrs(entry)
     if attrs.get("kind") != "micrograph_maps":
         raise SchemaError(f"{entry.name} is not a micrograph maps entry")
-    return MicrographRef.model_validate(_known(MicrographRef, attrs))
+    micrograph = MicrographRef.model_validate(_known(MicrographRef, attrs))
+    optics = {
+        k.removeprefix(_OPTICS): v for k, v in attrs.items() if k.startswith(_OPTICS)
+    }
+    optics["name"] = micrograph.optics_group or ""
+    return micrograph, OpticsGroup.model_validate(optics)
 
 
 def _known(model: type[BaseModel], attrs: Mapping[str, Any]) -> dict[str, Any]:

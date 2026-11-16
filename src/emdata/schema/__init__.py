@@ -1,4 +1,4 @@
-"""Schema definitions: the columns, types, units and descriptors of every group."""
+"""Schema definitions: the columns, types, units and metadata of every group."""
 
 from __future__ import annotations
 
@@ -14,17 +14,16 @@ from emdata.schema._base import (
 )
 from emdata.schema.particles import (
     MICROGRAPHS,
-    OPTICS,
+    OPTICS_GROUPS,
     PARTICLE_ID,
     STANDARD_GROUPS,
     TABLES,
-    missing_dependencies,
 )
 
 __all__ = [
     "EXTENSION_PREFIX",
     "MICROGRAPHS",
-    "OPTICS",
+    "OPTICS_GROUPS",
     "PARTICLE_ID",
     "STANDARD_GROUPS",
     "TABLES",
@@ -35,5 +34,4 @@ __all__ = [
     "Unit",
     "extension_namespace",
     "is_extension_name",
-    "missing_dependencies",
 ]

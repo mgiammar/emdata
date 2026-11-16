@@ -1,4 +1,4 @@
-"""Columns and column groups: the building blocks of particle sets and tables."""
+"""Columns and column groups: the building blocks of particle sets."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import h5py
 import numpy as np
 import numpy.typing as npt
 
-from emdata.errors import SchemaError
+from emdata.errors import Problem, SchemaError, describe
 from emdata.io import (
     Categorical,
     ColumnValues,
@@ -27,15 +27,9 @@ from emdata.io import (
     write_column,
 )
 from emdata.metadata import Metadata
-from emdata.schema import (
-    STANDARD_GROUPS,
-    TABLES,
-    GroupSpec,
-    TableSpec,
-    is_extension_name,
-)
+from emdata.schema import STANDARD_GROUPS, GroupSpec, is_extension_name
 
-__all__ = ["Column", "ColumnGroup"]
+__all__ = ["Column", "ColumnGroup", "check_meta", "group_spec", "make_column"]
 
 _COPY_CHUNK_BYTES = 64 * 2**20
 
@@ -92,9 +86,12 @@ class Column:
         return read_column(self._node, self._rows)
 
     def to_numpy(self) -> npt.NDArray[Any]:
-        """Return all values as an array; categoricals are decoded."""
+        """Return all values as a read-only array; categoricals are decoded."""
         values = self.values
-        return values.to_values() if isinstance(values, Categorical) else values
+        array = values.to_values() if isinstance(values, Categorical) else values
+        view = array.view()
+        view.flags.writeable = False
+        return view
 
     def __len__(self) -> int:
         if self._values is not None:
@@ -159,97 +156,56 @@ class Column:
 
 @dataclass(frozen=True, eq=False)
 class ColumnGroup:
-    """A named set of equal-length columns, with metadata if its schema has any.
+    """A named set of equal-length columns of a particle set, with its metadata.
 
-    Standard particle groups and root tables are checked against their schema.
-    Extension groups (``ext.<namespace>``) may hold any columns and no metadata.
+    Standard groups follow their schema (``spec``); extension groups
+    (``ext.<namespace>``) hold any columns and no metadata. A group may be
+    incomplete while it is being filled; :func:`emdata.rules.problems` reports it.
     """
 
     name: str
     columns: Mapping[str, Column]
     meta: Metadata | None = None
-    spec: GroupSpec | TableSpec | None = field(default=None, repr=False)
-
-    def __post_init__(self) -> None:
-        lengths = {len(column) for column in self.columns.values()}
-        if len(lengths) > 1:
-            raise SchemaError(
-                f"{self.name}: columns differ in length {sorted(lengths)}"
-            )
-        if self.spec is None:  # extension, or a group from a newer writer
-            return
-        missing = [c for c in self.spec.required_columns if c not in self.columns]
-        if missing:
-            raise SchemaError(f"group {self.name!r} is missing columns {missing}")
-        model = self.spec.meta
-        if model is not None and not isinstance(self.meta, model):
-            raise SchemaError(f"group {self.name!r} needs a {model.__name__}")
-        if model is None and self.meta is not None:
-            raise SchemaError(f"group {self.name!r} has no metadata")
+    spec: GroupSpec | None = field(default=None, repr=False)
 
     @classmethod
     def create(
-        cls,
-        name: str,
-        columns: Mapping[str, Any],
-        meta: Metadata | None = None,
-        *,
-        table: bool = False,
+        cls, name: str, columns: Mapping[str, Any], meta: Metadata | None = None
     ) -> ColumnGroup:
-        """Build a group from values, checking them against the schema.
+        """Build a group from values, checking each value as it enters.
 
-        Parameters
-        ----------
-        name
-            Standard group name, root table name (with ``table=True``) or
-            ``ext.<namespace>``.
-        columns
-            Column values by name. Standard columns are cast to their schema dtype
-            and get their units and description; unknown columns are rejected.
-        meta
-            Metadata, for groups whose schema has it; defaults to the model's
-            defaults when every field has one.
-        table
-            Whether ``name`` is a root table (``optics``, ``micrographs``).
+        Standard columns are cast to their schema dtype (as copies) and get their
+        units and description; unknown columns and metadata of the wrong model are
+        rejected, and all columns must have the same length.
         """
-        spec = TABLES.get(name) if table else STANDARD_GROUPS.get(name)
-        if spec is None:
-            if table or not is_extension_name(name):
-                kind = "table" if table else "standard group or ext.<namespace>"
-                raise SchemaError(f"{name!r} is not a {kind}")
-            if meta is not None:
-                raise SchemaError(f"extension group {name!r} has no metadata")
-            return cls(name, {k: Column.from_values(v) for k, v in columns.items()})
-
-        unknown = sorted(set(columns) - set(spec.column_names))
-        if unknown:
-            raise SchemaError(f"group {name!r} has no columns {unknown}")
-        built = {
-            c.name: Column.from_values(
-                c.coerce(columns[c.name]), c.units.value, c.description
-            )
-            for c in spec.columns  # schema order
-            if c.name in columns
-        }
-        if meta is None and spec.meta is not None:
-            try:
-                meta = spec.meta.model_validate({})
-            except ValueError:
-                raise SchemaError(
-                    f"group {name!r} needs its {spec.meta.__name__}"
-                ) from None
+        spec = group_spec(name)
+        check_meta(name, spec, meta)
+        built = {c: make_column(name, spec, c, v) for c, v in columns.items()}
+        if spec is not None:  # schema order
+            built = {c.name: built[c.name] for c in spec.columns if c.name in built}
+        lengths = {len(column) for column in built.values()}
+        if len(lengths) > 1:
+            raise SchemaError(f"{name}: columns differ in length {sorted(lengths)}")
         return cls(name, built, meta, spec)
 
     @classmethod
     def from_node(
-        cls, name: str, node: h5py.Group, spec: GroupSpec | TableSpec | None
+        cls, name: str, node: h5py.Group, problems: list[Problem] | None = None
     ) -> ColumnGroup:
         """Read a group written by :meth:`write`; columns stay lazy."""
+        spec = STANDARD_GROUPS.get(name)
         attrs = read_attrs(node)
-        order = [str(c) for c in attrs.get("column-order", [])]  # type: ignore[union-attr]
-        order += sorted(set(node) - set(order))
+        listed = [str(c) for c in attrs.get("column-order", [])]  # type: ignore[union-attr]
+        order = [c for c in listed if c in node] + sorted(set(node) - set(listed))
+        meta = None
         model = None if spec is None else spec.meta
-        meta = None if model is None else model.from_attrs(attrs)
+        if model is not None and any(k in attrs for k in model.model_fields):
+            try:
+                meta = model.from_attrs(attrs)
+            except ValueError as error:
+                if problems is None:
+                    raise
+                problems.append(Problem(node.name, describe(error)))
         return cls(name, {c: Column.from_node(node[c]) for c in order}, meta, spec)
 
     def write(
@@ -258,8 +214,6 @@ class ColumnGroup:
         """Write as a subgroup of ``parent``."""
         node = parent.create_group(self.name)
         attrs: dict[str, Any] = {"column-order": list(self.columns)}
-        if self.spec is not None:
-            attrs["version"] = self.spec.version
         if self.meta is not None:
             attrs.update(self.meta.to_attrs())
         write_attrs(node, attrs)
@@ -287,3 +241,36 @@ class ColumnGroup:
         return dataclasses.replace(
             self, columns={k: c.take(rows) for k, c in self.columns.items()}
         )
+
+
+def group_spec(name: str) -> GroupSpec | None:
+    """Return the schema of a standard group, or ``None`` for an extension group."""
+    spec = STANDARD_GROUPS.get(name)
+    if spec is None and not is_extension_name(name):
+        raise SchemaError(f"{name!r} is not a standard group or ext.<namespace>")
+    return spec
+
+
+def check_meta(name: str, spec: GroupSpec | None, meta: Metadata | None) -> None:
+    """Raise if ``meta`` is not the metadata model of the group, when given."""
+    if meta is None:
+        return
+    model = None if spec is None else spec.meta
+    if model is None:
+        raise SchemaError(f"group {name!r} has no metadata")
+    if not isinstance(meta, model):
+        raise SchemaError(f"group {name!r} needs a {model.__name__}")
+
+
+def make_column(group: str, spec: GroupSpec | None, name: str, values: Any) -> Column:
+    """Check one column's values as they enter a group and copy them."""
+    if spec is None:
+        if isinstance(values, Categorical | np.ma.MaskedArray):
+            return Column.from_values(values)
+        return Column.from_values(np.array(values))
+    if name not in spec.column_names:
+        raise SchemaError(f"group {group!r} has no column {name!r}")
+    column = spec.column(name)
+    return Column.from_values(
+        column.coerce(values), column.units.value, column.description
+    )

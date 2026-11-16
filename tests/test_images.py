@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import starfile
 
-from emdata import ColumnGroup, EMFile, ParticleSet, extract, write_stacks
+from emdata import EMFile, OpticsGroup, ParticleSet, extract, write_stacks
 from emdata.converters import relion
 from emdata.errors import MissingGroupError, SchemaError
 from emdata.images import RAW_MICROGRAPH, Padding
@@ -22,7 +22,7 @@ def write_micrograph(path: Path, offset: float = 0.0) -> np.ndarray:
     """Micrograph whose every pixel value is unique: 1000 * row + column."""
     rows, columns = np.indices(SHAPE)
     data = (1000.0 * rows + columns + offset).astype(np.float32)
-    mrcfile.write(path, data)
+    mrcfile.write(path, data, overwrite=True)
     return data
 
 
@@ -33,46 +33,41 @@ def make_set(
     *,
     micrograph: list[int] | None = None,
     shift: tuple[list[float], list[float]] | None = None,
-    with_optics: bool = True,
     refs: list[MicrographRef] | None = None,
+    pixel_sizes: dict[str, float | None] | None = None,
 ) -> ParticleSet:
-    n = len(x)
+    """Particles on micrographs ``refs`` (default mic_a, mic_b in group "og")."""
     if refs is None:
         refs = []
         for i, name in enumerate(("mic_a", "mic_b")):
             write_micrograph(tmp_path / f"{name}.mrc", offset=0.5 * i)
-            refs.append(MicrographRef(name=name, pixel_size=PIXEL, path=f"{name}.mrc"))
+            refs.append(MicrographRef(name=name, optics_group="og", path=f"{name}.mrc"))
     groups = [
-        ColumnGroup.create("source", {"micrograph": micrograph or [0] * n}),
-        ColumnGroup.create("position", {"x": x, "y": y}),
-    ]
-    tables = [MicrographRef.to_table(refs)]
-    if with_optics:
-        groups.append(ColumnGroup.create("optics", {"group": [0] * n}))
-        tables.append(
-            ColumnGroup.create(
-                "optics",
-                {
-                    "voltage": [300.0],
-                    "spherical_aberration": [2.7],
-                    "amplitude_contrast": [0.07],
-                    "pixel_size": [PIXEL],
-                    "image_size": np.ma.masked_all(1, dtype=np.int64),
-                },
-                table=True,
-            )
+        OpticsGroup(
+            name=name,
+            voltage=300.0,
+            spherical_aberration=2.7,
+            amplitude_contrast=0.07,
+            pixel_size=size,
         )
+        for name, size in (pixel_sizes or {"og": PIXEL}).items()
+    ]
+    n = len(x)
+    particles = ParticleSet(
+        ids=np.arange(n) + 10, micrographs=refs, optics_groups=groups
+    )
+    particles["source/micrograph"] = [refs[i].name for i in micrograph or [0] * n]
+    particles["position"] = {"x": x, "y": y}
     if shift is not None:
-        groups.append(ColumnGroup.create("shift", {"x": shift[0], "y": shift[1]}))
-    return ParticleSet.create(groups, ids=np.arange(n) + 10, tables=tables)
+        particles["shift"] = {"x": shift[0], "y": shift[1]}
+    return particles
 
 
 def centers(particles: ParticleSet) -> np.ndarray:
-    x, y = particles.position["x"], particles.position["y"]
+    pixel = particles.micrograph_pixel_sizes()
+    x, y = particles["position/x"], particles["position/y"]
     if particles.has("shift"):
-        refs = MicrographRef.from_table(particles.table("micrographs"))
-        pixel = np.array([r.pixel_size for r in refs])[particles.source["micrograph"]]
-        x, y = x + particles.shift["x"] / pixel, y + particles.shift["y"] / pixel
+        x, y = x + particles["shift/x"] / pixel, y + particles["shift/y"] / pixel
     return np.stack([x, y], axis=1)
 
 
@@ -103,31 +98,34 @@ def test_box_center_pixel_is_the_particle(tmp_path: Path, box: int) -> None:
     assert boxed.image.meta.assumed
 
 
-def test_optics_and_micrographs_are_updated(tmp_path: Path) -> None:
+def test_image_columns_and_micrograph_shapes(tmp_path: Path) -> None:
     particles = make_set(tmp_path, [10.0, 25], [12.0, 20], micrograph=[0, 1])
     boxed = extract(particles, 16, root=tmp_path)
 
-    optics = boxed.table("optics")
-    assert optics["image_size"].tolist() == [16]
-    assert optics["pixel_size"].tolist() == [PIXEL]
-    refs = MicrographRef.from_table(boxed.table("micrographs"))
-    assert [r.shape for r in refs] == [SHAPE, SHAPE]
+    assert boxed["image/size"].tolist() == [16, 16]
+    assert boxed["image/pixel_size"].tolist() == [PIXEL, PIXEL]
+    assert [r.shape for r in boxed.micrographs] == [SHAPE, SHAPE]
+    assert all(r.height is None for r in particles.micrographs)  # input unchanged
+    assert boxed.check() == []
 
 
-def test_optics_groups_split_by_micrograph_pixel_size(tmp_path: Path) -> None:
+def test_image_pixel_size_is_each_micrographs(tmp_path: Path) -> None:
     write_micrograph(tmp_path / "a.mrc")
     write_micrograph(tmp_path / "b.mrc")
     refs = [
-        MicrographRef(name="a", pixel_size=1.0, path="a.mrc"),
-        MicrographRef(name="b", pixel_size=2.0, path="b.mrc"),
+        MicrographRef(name="a", optics_group="g1", path="a.mrc"),
+        MicrographRef(name="b", optics_group="g2", path="b.mrc"),
     ]
     particles = make_set(
-        tmp_path, [10.0, 20, 30], [10.0] * 3, micrograph=[0, 1, 0], refs=refs
+        tmp_path,
+        [10.0, 20, 30],
+        [10.0] * 3,
+        micrograph=[0, 1, 0],
+        refs=refs,
+        pixel_sizes={"g1": 1.0, "g2": 2.0},
     )
     boxed = extract(particles, 8, root=tmp_path)
-
-    assert boxed.table("optics")["pixel_size"].tolist() == [1.0, 2.0]
-    assert boxed.optics["group"].tolist() == [0, 1, 0]
+    assert boxed["image/pixel_size"].tolist() == [1.0, 2.0, 1.0]
 
 
 def test_subpixel_positions_are_kept_as_shift(tmp_path: Path) -> None:
@@ -156,25 +154,14 @@ def test_existing_shift_is_updated_or_recentered(tmp_path: Path) -> None:
     np.testing.assert_allclose(centers(moved), centers(particles), atol=1e-12)
 
 
-def test_subpixel_positions_need_optics_and_pixel_size(tmp_path: Path) -> None:
-    with pytest.raises(SchemaError, match="optics"):
-        extract(make_set(tmp_path, [10.5], [12.0], with_optics=False), 8, root=tmp_path)
-
-    write_micrograph(tmp_path / "c.mrc")
-    unknown = [MicrographRef(name="c", path="c.mrc")]
+def test_extraction_needs_micrograph_pixel_sizes(tmp_path: Path) -> None:
+    unknown = make_set(tmp_path, [10.0], [12.0], pixel_sizes={"og": None})
     with pytest.raises(SchemaError, match="pixel size"):
-        extract(
-            make_set(tmp_path, [10.5], [12.0], refs=unknown, with_optics=False),
-            8,
-            root=tmp_path,
-        )
-    # Integral positions need neither.
-    boxed = extract(
-        make_set(tmp_path, [10.0], [12.0], refs=unknown, with_optics=False),
-        8,
-        root=tmp_path,
-    )
-    assert boxed.images().shape == (1, 8, 8)
+        extract(unknown, 8, root=tmp_path)
+    no_group = make_set(tmp_path, [10.0], [12.0])
+    no_group.micrographs.update("mic_a", optics_group=None)
+    with pytest.raises(SchemaError, match="pixel size"):
+        extract(no_group, 8, root=tmp_path)
 
 
 @pytest.mark.parametrize("padding", ["reflect", "edge", "mean", "constant"])
@@ -208,18 +195,20 @@ def test_edge_boxes_can_raise(tmp_path: Path) -> None:
 
 def test_y_flipped_micrograph(tmp_path: Path) -> None:
     write_micrograph(tmp_path / "f.mrc")
-    refs = [MicrographRef(name="f", pixel_size=PIXEL, path="f.mrc", y_flipped=True)]
+    refs = [MicrographRef(name="f", optics_group="og", path="f.mrc", y_flipped=True)]
     boxed = extract(make_set(tmp_path, [10.0], [5.0], refs=refs), 4, root=tmp_path)
     assert boxed.images()[0, 2, 2] == 1000.0 * (SHAPE[0] - 1 - 5) + 10
 
 
 def test_micrograph_problems(tmp_path: Path) -> None:
     write_micrograph(tmp_path / "m.mrc")
-    wrong = [MicrographRef(name="m", height=10, width=10, path="m.mrc")]
+    wrong = [
+        MicrographRef(name="m", optics_group="og", height=10, width=10, path="m.mrc")
+    ]
     with pytest.raises(SchemaError, match="but /micrographs says"):
         extract(make_set(tmp_path, [5.0], [5.0], refs=wrong), 4, root=tmp_path)
 
-    no_path = [MicrographRef(name="m", pixel_size=PIXEL)]
+    no_path = [MicrographRef(name="m", optics_group="og")]
     with pytest.raises(SchemaError, match="has no path"):
         extract(make_set(tmp_path, [5.0], [5.0], refs=no_path), 4, root=tmp_path)
 
@@ -276,22 +265,17 @@ def test_write_stacks_and_read_them_back(tmp_path: Path) -> None:
 def test_single_image_stack_and_mixed_shapes(tmp_path: Path) -> None:
     mrcfile.write(tmp_path / "one.mrc", np.ones((4, 4), dtype=np.float32))
     mrcfile.write(tmp_path / "two.mrcs", np.zeros((2, 5, 5), dtype=np.float32))
-    image = ColumnGroup.create(
+    particles = ParticleSet(2)
+    particles.set_group(
         "image", {"path": ["one.mrc", "two.mrcs"], "index": [0, 1]}, RAW_MICROGRAPH
     )
-    particles = ParticleSet.create([image])
 
     assert particles.images([0], root=tmp_path).shape == (1, 4, 4)
     with pytest.raises(SchemaError, match="differ in shape"):
         particles.images(root=tmp_path)
+    particles["image/index"] = [3, 1]
     with pytest.raises(SchemaError, match="out of range"):
-        ParticleSet.create(
-            [
-                ColumnGroup.create(
-                    "image", {"path": ["one.mrc"], "index": [3]}, RAW_MICROGRAPH
-                )
-            ]
-        ).images(root=tmp_path)
+        particles.images([0], root=tmp_path)
 
 
 def test_images_from_file_read_only_selected_rows(tmp_path: Path) -> None:
@@ -317,14 +301,18 @@ def test_set_without_images(tmp_path: Path) -> None:
 
 def test_stacks_without_source(tmp_path: Path) -> None:
     stack = np.arange(2 * 4 * 4, dtype=np.float64).reshape(2, 4, 4)
-    particles = ParticleSet.create(
-        [ColumnGroup.create("image", {}, RAW_MICROGRAPH)], arrays={"image": stack}
+    particles = ParticleSet(2)
+    particles.set_group(
+        "image", {"pixel_size": [2.0] * 2, "size": [4] * 2}, RAW_MICROGRAPH
     )
+    particles["arrays/image"] = stack
     stacked = write_stacks(particles, tmp_path)
 
     assert stacked.image["path"].tolist() == [str(tmp_path / "particles.mrcs")] * 2
     assert stacked.images().dtype == np.float32
     np.testing.assert_array_equal(stacked.images(), stack)
+    with mrcfile.open(tmp_path / "particles.mrcs") as mrc:
+        assert mrc.voxel_size.x == pytest.approx(2.0)
 
 
 # ---------------------------------------------------------------------------
@@ -353,3 +341,4 @@ def test_relion_write_exports_embedded_images(
 
     back = relion.read("particles.star", image=RAW_MICROGRAPH)
     np.testing.assert_array_equal(back.images(), boxed.images())
+    assert back["image/pixel_size"].tolist() == [PIXEL] * 3

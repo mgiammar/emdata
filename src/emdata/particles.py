@@ -1,56 +1,48 @@
-"""The particle set: an identifier column plus optional column groups and arrays."""
+"""The particle set: ids, column groups, per-particle arrays and their tables."""
 
 from __future__ import annotations
 
 import dataclasses
-import itertools
 import os
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator, Mapping
 from enum import StrEnum
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Self, overload
 
 import h5py
 import numpy as np
 import numpy.typing as npt
 
-from emdata.columns import Column, ColumnGroup
-from emdata.errors import MissingGroupError, SchemaError
+from emdata.columns import Column, ColumnGroup, check_meta, group_spec, make_column
+from emdata.errors import MissingGroupError, Problem, SchemaError, describe
 from emdata.io import (
     Categorical,
     ColumnValues,
     Rows,
     atomic_h5,
     concat_values,
-    read_attrs,
     row_indices,
     to_list,
     write_attrs,
 )
-from emdata.micrographs import MicrographRef
-from emdata.provenance import Operation, Provenance
-from emdata.schema import (
-    PARTICLE_ID,
-    STANDARD_GROUPS,
-    TABLES,
-    GroupSpec,
-    is_extension_name,
-    missing_dependencies,
+from emdata.metadata import Metadata
+from emdata.micrographs import (
+    MicrographRef,
+    MicrographTable,
+    OpticsGroup,
+    OpticsGroupTable,
 )
+from emdata.provenance import Operation, Provenance
+from emdata.schema import PARTICLE_ID, STANDARD_GROUPS
 from emdata.spec import write_root_attrs
 
 if TYPE_CHECKING:
     import pandas as pd
 
-__all__ = ["ParticleSet", "StackShape"]
+__all__ = ["ParticleSet", "StackShape", "raise_problems"]
 
-PARTICLE_SET_VERSION = "0.1.0"
-_RESERVED = frozenset({"id", "arrays"})
-# Columns that index rows of a root table: (group, column) -> table.
-_TABLE_REFERENCES = {
-    ("source", "micrograph"): "micrographs",
-    ("optics", "group"): "optics",
-}
+_ARRAYS = "arrays"
+_RESERVED = frozenset({"id", _ARRAYS})
 
 
 class _GroupAccessor:
@@ -76,135 +68,120 @@ class StackShape(StrEnum):
     NEITHER = "neither"
 
 
-@dataclass(frozen=True, eq=False)
+class _MetaView:
+    """``particles.meta[group]``: get or set the metadata of a group."""
+
+    def __init__(self, particles: ParticleSet) -> None:
+        self._particles = particles
+
+    def __getitem__(self, group: str) -> Metadata | None:
+        return self._particles.group(group).meta
+
+    def __setitem__(self, group: str, meta: Metadata) -> None:
+        groups = self._particles._groups
+        spec = group_spec(group)
+        check_meta(group, spec, meta)
+        old = groups.get(group, ColumnGroup(group, {}, None, spec))
+        groups[group] = dataclasses.replace(old, meta=meta)
+
+
 class ParticleSet:
-    """Particles with ``id`` column plus groups, per-particle arrays and tables."""
+    """Particles with an ``id`` column, column groups and per-particle arrays.
 
-    id: Column
-    groups: Mapping[str, ColumnGroup] = field(default_factory=dict)
-    arrays: Mapping[str, Column] = field(default_factory=dict)
-    tables: Mapping[str, ColumnGroup] = field(default_factory=dict)
-    provenance: Provenance = field(default_factory=Provenance)
+    Parameters
+    ----------
+    n
+        Number of particles, when ``ids`` is not given.
+    ids
+        Unique non-negative identifiers; default ``0 .. n-1``.
+    micrographs, optics_groups
+        Initial records of the tables.
+    provenance
+        Producer and history.
+    """
 
-    def __post_init__(self) -> None:
-        n = len(self.id)
-        for key, group in self.groups.items():
-            if key != group.name or key in _RESERVED:
-                raise SchemaError(f"invalid group key {key!r} for group {group.name!r}")
-            if group.spec is not None and not isinstance(group.spec, GroupSpec):
-                raise SchemaError(f"{key!r} is a table, not a particle group")
-            if group.n not in (None, n):
-                raise SchemaError(f"group {key!r} has {group.n} rows, expected {n}")
-        for key, array in self.arrays.items():
-            if len(array) != n:
-                raise SchemaError(f"array {key!r} has {len(array)} rows, expected {n}")
-        for key, table in self.tables.items():
-            if TABLES.get(key) is not table.spec:
-                raise SchemaError(f"{key!r} is not a root table")
-
-        problems = _layout_problems(
-            {k: list(g.columns) for k, g in self.groups.items()},
-            self.arrays,
-            self.tables,
-        )
-        if problems:
-            raise SchemaError("; ".join(problems))
-
-    # ------------------------------------------------------------------
-    # Construction
-    # ------------------------------------------------------------------
-
-    @classmethod
-    def create(
-        cls,
-        groups: Iterable[ColumnGroup] = (),
+    def __init__(
+        self,
+        n: int | None = None,
         *,
         ids: npt.ArrayLike | None = None,
-        arrays: Mapping[str, npt.ArrayLike] | None = None,
-        tables: Iterable[ColumnGroup] = (),
+        micrographs: Iterable[MicrographRef] = (),
+        optics_groups: Iterable[OpticsGroup] = (),
         provenance: Provenance | None = None,
-    ) -> ParticleSet:
-        """Build a particle set, checking identifiers and table references.
-
-        Parameters
-        ----------
-        groups
-            Column groups, from :meth:`ColumnGroup.create`.
-        ids
-            Unique non-negative identifiers; default ``0 .. n-1``.
-        arrays
-            Per-particle arrays of shape ``(n, ...)``, e.g. ``{"image": stack}``.
-        tables
-            Root tables (``optics``, ``micrographs``) the groups refer to.
-        provenance
-            Producer and history.
-        """
-        group_list = sorted(groups, key=lambda g: _group_order(g.name))
-        array_columns = {k: Column.from_values(v) for k, v in (arrays or {}).items()}
-
+    ) -> None:
         if ids is None:
-            lengths = [g.n for g in group_list if g.n is not None]
-            lengths += [len(a) for a in array_columns.values()]
-            if not lengths:
-                raise SchemaError("cannot infer the number of particles; pass ids")
-            ids = np.arange(lengths[0], dtype=np.uint64)
-        id_values = np.asarray(PARTICLE_ID.coerce(ids))
-        if len(np.unique(id_values)) != len(id_values):
-            raise SchemaError("particle ids must be unique")
-
-        particles = cls(
-            id=Column.from_values(
-                id_values, PARTICLE_ID.units.value, PARTICLE_ID.description
-            ),
-            groups={g.name: g for g in group_list},
-            arrays=array_columns,
-            tables={t.name: t for t in tables},
-            provenance=provenance or Provenance(),
+            if n is None:
+                raise SchemaError("pass n or ids")
+            ids = np.arange(n, dtype=np.uint64)
+        values = PARTICLE_ID.coerce(ids)
+        if n is not None and len(values) != n:
+            raise SchemaError(f"{len(values)} ids for {n} particles")
+        self._id = Column.from_values(
+            values, PARTICLE_ID.units.value, PARTICLE_ID.description
         )
-        problems = particles._reference_problems()
-        if problems:
-            raise SchemaError("; ".join(problems))
-        return particles
+        self._groups: dict[str, ColumnGroup] = {}
+        self._arrays: dict[str, Column] = {}
+        self.micrographs = MicrographTable(micrographs)
+        self.optics_groups = OpticsGroupTable(optics_groups)
+        self.provenance = provenance or Provenance()
 
-    def _reference_problems(self) -> list[str]:
-        """Describe duplicate micrograph names and row references out of range."""
-        problems = []
-        if "micrographs" in self.tables:
-            names = self.tables["micrographs"]["name"]
-            if len(set(names.tolist())) != len(names):
-                problems.append("micrograph names must be unique")
-        for (group, column), table in _TABLE_REFERENCES.items():
-            if group in self.groups and table in self.tables:
-                rows = np.asarray(self.groups[group][column])
-                size = self.tables[table].n or 0
-                if rows.size and (rows.min() < 0 or rows.max() >= size):
-                    problems.append(
-                        f"{group}/{column} must index rows of /{table} (0..{size - 1})"
-                    )
-        return problems
+    @classmethod
+    def _assemble(  # noqa: PLR0917 - internal constructor
+        cls,
+        id_: Column,
+        groups: Mapping[str, ColumnGroup],
+        arrays: Mapping[str, Column],
+        micrographs: MicrographTable,
+        optics_groups: OpticsGroupTable,
+        provenance: Provenance,
+    ) -> ParticleSet:
+        """Build a set from parts without checking them."""
+        out = cls.__new__(cls)
+        out._id = id_
+        out._groups = dict(groups)
+        out._arrays = dict(arrays)
+        out.micrographs = micrographs
+        out.optics_groups = optics_groups
+        out.provenance = provenance
+        return out
 
     # ------------------------------------------------------------------
     # Access
     # ------------------------------------------------------------------
 
     @property
-    def ids(self) -> npt.NDArray[np.uint64]:
-        """Particle identifiers."""
-        return self.id.to_numpy()
-
-    @property
     def n(self) -> int:
         """Number of particles."""
-        return len(self.id)
+        return len(self._id)
 
     def __len__(self) -> int:
         return self.n
 
     @property
+    def ids(self) -> npt.NDArray[np.uint64]:
+        """Particle identifiers (read-only)."""
+        return self._id.to_numpy()
+
+    @property
+    def groups(self) -> Mapping[str, ColumnGroup]:
+        """Column groups by name (read-only view)."""
+        return MappingProxyType(self._groups)
+
+    @property
+    def arrays(self) -> Mapping[str, Column]:
+        """Per-particle arrays by name (read-only view); set ``ps["arrays/x"]``."""
+        return MappingProxyType(self._arrays)
+
+    @property
+    def meta(self) -> _MetaView:
+        """Metadata of groups: ``particles.meta["image"] = ImageState(...)``."""
+        return _MetaView(self)
+
+    @property
     def shape(self) -> StackShape:
         """Whether the set holds coordinates, images, both or neither."""
         coordinates = self.has("source", "position")
-        images = self.has("image") or "image" in self.arrays
+        images = self.has("image") or "image" in self._arrays
         if coordinates and images:
             return StackShape.BOTH
         if coordinates:
@@ -213,13 +190,13 @@ class ParticleSet:
 
     def has(self, *groups: str) -> bool:
         """Whether every named group is present."""
-        return all(g in self.groups for g in groups)
+        return all(g in self._groups for g in groups)
 
     def require(self, *groups: str) -> None:
         """Raise :class:`~emdata.errors.MissingGroupError` naming absent groups."""
-        missing = [g for g in groups if g not in self.groups]
+        missing = [g for g in groups if g not in self._groups]
         if missing:
-            present = ", ".join(self.groups) or "none"
+            present = ", ".join(self._groups) or "none"
             raise MissingGroupError(
                 f"particle set lacks groups {missing} (present: {present})"
             )
@@ -227,35 +204,7 @@ class ParticleSet:
     def group(self, name: str) -> ColumnGroup:
         """Return the named group; raise MissingGroupError if absent."""
         self.require(name)
-        return self.groups[name]
-
-    def table(self, name: str) -> ColumnGroup:
-        """Return the named root table; raise MissingGroupError if absent."""
-        if name not in self.tables:
-            raise MissingGroupError(f"particle set has no /{name} table")
-        return self.tables[name]
-
-    def images(
-        self, rows: Rows | None = None, *, root: str | os.PathLike[str] | None = None
-    ) -> npt.NDArray[Any]:
-        """Return particle images as an ``(n, h, w)`` array.
-
-        Notes
-        -----
-        Images come from ``arrays/image`` if embedded, else from the MRC stacks named by
-        ``image/path`` and ``image/index``.
-
-        Parameters
-        ----------
-        rows
-            Slice, indices or mask of the particles; default all.
-        root
-            Directory that relative stack paths are relative to.
-        """
-        # NOTE: Is it possible to re-structure code layout to avoid circular import?
-        from emdata.images import read_images  # noqa: PLC0415 - circular import
-
-        return read_images(self, rows, root=root)
+        return self._groups[name]
 
     image = _GroupAccessor("image")
     source = _GroupAccessor("source")
@@ -269,52 +218,164 @@ class ParticleSet:
     pick = _GroupAccessor("pick")
     template_match = _GroupAccessor("template_match")
 
+    def __getitem__(self, key: str) -> Any:
+        """Read by key.
+
+        ``"group/column"`` and ``"arrays/name"`` give read-only values, ``"group"``
+        the :class:`ColumnGroup` and ``"id"`` the ids.
+        """
+        if key == "id":
+            return self.ids
+        group, _, column = key.partition("/")
+        if group == _ARRAYS:
+            if column not in self._arrays:
+                raise KeyError(f"particle set has no array {column!r}")
+            return self._arrays[column].to_numpy()
+        if not column:
+            return self.group(group)
+        return self.group(group)[column]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        """Set by key.
+
+        ``"group/column"`` sets one column, ``"group"`` a whole group (from a mapping
+        of columns or a :class:`ColumnGroup`) and ``"arrays/name"`` an array.
+        """
+        group, _, column = key.partition("/")
+        if group in ("id", ""):
+            raise SchemaError(f"cannot set {key!r}")
+        if group == _ARRAYS:
+            array = value if isinstance(value, Column) else Column.from_values(value)
+            self._check_length(key, len(array))
+            self._arrays[column] = array
+        elif column:
+            spec = group_spec(group)
+            new = make_column(group, spec, column, value)
+            self._check_length(key, len(new))
+            old = self._groups.get(group, ColumnGroup(group, {}, None, spec))
+            columns = {**old.columns, column: new}
+            if spec is not None:
+                columns = {c: columns[c] for c in spec.column_names if c in columns}
+            self._groups[group] = dataclasses.replace(old, columns=columns)
+        else:
+            self.set_group(group, value)
+
+    def set_group(
+        self,
+        name: str,
+        columns: Mapping[str, Any] | ColumnGroup,
+        meta: Metadata | None = None,
+    ) -> None:
+        """Replace a whole group; it keeps its metadata unless ``meta`` is given."""
+        if isinstance(columns, ColumnGroup):
+            if columns.name != name:
+                raise SchemaError(f"group {columns.name!r} cannot be set as {name!r}")
+            check_meta(name, columns.spec, meta)
+            group = columns if meta is None else dataclasses.replace(columns, meta=meta)
+        else:
+            group = ColumnGroup.create(name, columns, meta)
+        if group.n is not None:
+            self._check_length(name, group.n)
+        if group.meta is None and name in self._groups:
+            group = dataclasses.replace(group, meta=self._groups[name].meta)
+        self._groups[name] = group
+
+    def __delitem__(self, key: str) -> None:
+        group, _, column = key.partition("/")
+        if group == _ARRAYS:
+            del self._arrays[column]
+        elif column:
+            old = self.group(group)
+            if column not in old.columns:
+                raise KeyError(f"group {group!r} has no column {column!r}")
+            columns = {c: v for c, v in old.columns.items() if c != column}
+            self._groups[group] = dataclasses.replace(old, columns=columns)
+        else:
+            self.require(group)
+            del self._groups[group]
+
+    def __contains__(self, key: object) -> bool:
+        if not isinstance(key, str):
+            return False
+        group, _, column = key.partition("/")
+        if group == _ARRAYS:
+            return column in self._arrays
+        if group not in self._groups:
+            return False
+        return not column or column in self._groups[group].columns
+
+    def _check_length(self, key: str, length: int) -> None:
+        if length != self.n:
+            raise SchemaError(f"{key!r} has {length} rows, expected {self.n}")
+
+    def micrograph_pixel_sizes(self) -> npt.NDArray[np.float64]:
+        """Return each particle's micrograph pixel size; NaN where unknown.
+
+        A micrograph's pixel size is its optics group's.
+        """
+        sizes = {}
+        for ref in self.micrographs:
+            record = self.optics_groups.get(ref.optics_group)
+            size = None if record is None else record.pixel_size
+            sizes[ref.name] = np.nan if size is None else size
+        names = self.source["micrograph"]
+        return np.asarray([sizes.get(str(n), np.nan) for n in names], dtype=np.float64)
+
     # ------------------------------------------------------------------
     # Operations
     # ------------------------------------------------------------------
 
     def select(self, rows: Rows) -> ParticleSet:
-        """Select particles by slice, indices or mask; lazy columns stay lazy."""
+        """Particles selected by slice, indices or mask; lazy columns stay lazy."""
         index = row_indices(rows, self.n)
         operation = Operation(
             name="select", parameters={"n_in": self.n, "n_out": len(index)}
         )
-        return dataclasses.replace(
-            self,
-            id=self.id.take(index),
-            groups={k: g.take(index) for k, g in self.groups.items()},
-            arrays={k: a.take(index) for k, a in self.arrays.items()},
-            provenance=self.provenance.with_operation(operation),
+        return ParticleSet._assemble(
+            self._id.take(index),
+            {k: g.take(index) for k, g in self._groups.items()},
+            {k: a.take(index) for k, a in self._arrays.items()},
+            self.micrographs.copy(),
+            self.optics_groups.copy(),
+            self.provenance.with_operation(operation),
+        )
+
+    def copy(self) -> ParticleSet:
+        """Return a copy whose groups, arrays and tables change independently."""
+        return ParticleSet._assemble(
+            self._id,
+            self._groups,
+            self._arrays,
+            self.micrographs.copy(),
+            self.optics_groups.copy(),
+            self.provenance,
         )
 
     def concat(self, *others: ParticleSet, renumber_ids: bool = False) -> ParticleSet:
         """Concatenate particle sets with the same groups, columns and metadata.
 
-        Root tables are concatenated and deduplicated (micrographs by identity, see
-        :meth:`MicrographRef.matches`; optics by identical rows), and the indices
-        into them are remapped. Arrays are loaded into memory. With
-        ``renumber_ids``, ids become ``0 .. n-1``; otherwise they must not repeat.
+        Tables are merged by name: records of the same name must agree wherever both
+        know a value. Arrays are loaded into memory. With ``renumber_ids``, ids
+        become ``0 .. n-1``; otherwise they must not repeat.
         """
         sets = (self, *others)
         _check_compatible(sets)
 
-        tables: dict[str, ColumnGroup] = {}
-        remaps: dict[str, list[npt.NDArray[np.intp]]] = {}
-        for name in self.tables:
-            merge = _merge_micrographs if name == "micrographs" else _merge_rows
-            tables[name], remaps[name] = merge([s.tables[name] for s in sets])
+        micrographs, optics_groups = self.micrographs.copy(), self.optics_groups.copy()
+        for other in others:
+            for ref in other.micrographs:
+                micrographs.add(ref)
+            for record in other.optics_groups:
+                optics_groups.add(record)
 
-        groups: dict[str, ColumnGroup] = {}
-        for name, group in self.groups.items():
-            columns = {}
-            for column_name, column in group.columns.items():
-                parts = [s.groups[name].columns[column_name].values for s in sets]
-                table = _TABLE_REFERENCES.get((name, column_name))
-                if table is not None:
-                    parts = [
-                        remaps[table][i][np.asarray(p)] for i, p in enumerate(parts)
-                    ]
-                columns[column_name] = column.with_values(concat_values(parts))
+        groups = {}
+        for name, group in self._groups.items():
+            columns = {
+                c: column.with_values(
+                    concat_values([s._groups[name].columns[c].values for s in sets])
+                )
+                for c, column in group.columns.items()
+            }
             groups[name] = dataclasses.replace(group, columns=columns)
 
         ids = np.concatenate([s.ids for s in sets])
@@ -323,28 +384,45 @@ class ParticleSet:
         elif len(np.unique(ids)) != len(ids):
             raise SchemaError("particle ids are not unique across the sets")
         operation = Operation(name="concat", parameters={"n": [s.n for s in sets]})
-        return ParticleSet(
-            id=self.id.with_values(ids),
-            groups=groups,
-            arrays={
-                k: a.with_values(concat_values([s.arrays[k].values for s in sets]))
-                for k, a in self.arrays.items()
+        provenance = self.provenance.merged(*(s.provenance for s in others))
+        return ParticleSet._assemble(
+            self._id.with_values(ids),
+            groups,
+            {
+                k: a.with_values(concat_values([s._arrays[k].values for s in sets]))
+                for k, a in self._arrays.items()
             },
-            tables=tables,
-            provenance=self.provenance.merged(
-                *(s.provenance for s in others)
-            ).with_operation(operation),
+            micrographs,
+            optics_groups,
+            provenance.with_operation(operation),
         )
 
-    def by_micrograph(self) -> Iterator[tuple[int, ParticleSet]]:
-        """Yield ``(micrograph row, particles on it)`` for each micrograph present."""
-        rows = np.asarray(self.source["micrograph"])
-        order = np.argsort(rows, kind="stable")
-        micrographs, starts = np.unique(rows[order], return_index=True)
-        for micrograph, chunk in zip(
-            micrographs, np.split(order, starts[1:]), strict=True
-        ):
-            yield int(micrograph), self.select(chunk)
+    def by_micrograph(self) -> Iterator[tuple[str, ParticleSet]]:
+        """Yield ``(micrograph name, particles on it)`` for each micrograph present."""
+        names = self.source["micrograph"].astype(str)
+        order = np.argsort(names, kind="stable")
+        unique, starts = np.unique(names[order], return_index=True)
+        for name, chunk in zip(unique, np.split(order, starts[1:]), strict=True):
+            yield str(name), self.select(chunk)
+
+    def images(
+        self, rows: Rows | None = None, *, root: str | os.PathLike[str] | None = None
+    ) -> npt.NDArray[Any]:
+        """Return particle images as an ``(n, h, w)`` array.
+
+        Images come from ``arrays/image`` if embedded, else from the MRC stacks named
+        by ``image/path`` and ``image/index``.
+
+        Parameters
+        ----------
+        rows
+            Slice, indices or mask of the particles; default all.
+        root
+            Directory that relative stack paths are relative to.
+        """
+        from emdata.images import read_images  # noqa: PLC0415 - circular import
+
+        return read_images(self, rows, root=root)
 
     def to_dataframe(self) -> pd.DataFrame:
         """Flatten groups into a pandas DataFrame with ``group/column`` names."""
@@ -354,15 +432,21 @@ class ParticleSet:
             raise ImportError(
                 "to_dataframe requires pandas: pip install emdata[pandas]"
             ) from None
-        data: dict[str, Any] = {"id": self.id.values}
-        for group in self.groups.values():
+        data: dict[str, Any] = {"id": self._id.values}
+        for group in self._groups.values():
             for name, column in group.columns.items():
                 data[f"{group.name}/{name}"] = _to_pandas(column.values)
         return pd.DataFrame(data)
 
     # ------------------------------------------------------------------
-    # Files
+    # Checks and files
     # ------------------------------------------------------------------
+
+    def check(self) -> list[Problem]:
+        """Every problem with the set as a whole; empty when it is valid."""
+        from emdata.rules import problems  # noqa: PLC0415 - circular import
+
+        return problems(self)
 
     def write(
         self,
@@ -370,7 +454,7 @@ class ParticleSet:
         *,
         dataset_options: Mapping[str, Any] | None = None,
     ) -> None:
-        """Write to a new emdata file atomically.
+        """Check the set, then write it to a new emdata file atomically.
 
         Parameters
         ----------
@@ -379,6 +463,7 @@ class ParticleSet:
         dataset_options
             ``h5py.Group.create_dataset`` keyword arguments (compression, chunks).
         """
+        raise_problems(self.check())
         with atomic_h5(path) as file:
             write_root_attrs(file)
             self.write_into(file, dataset_options)
@@ -388,21 +473,20 @@ class ParticleSet:
     ) -> None:
         """Write ``/particles``, the tables and ``/provenance`` into an open file."""
         node = file.create_group("particles")
-        write_attrs(
-            node, {"kind": "particle_set", "version": PARTICLE_SET_VERSION, "n": self.n}
-        )
-        self.id.write(node, "id", dataset_options)
+        write_attrs(node, {"n": self.n})
+        self._id.write(node, "id", dataset_options)
 
-        for group in self.groups.values():
+        for group in self._groups.values():
             group.write(node, dataset_options)
 
-        if self.arrays:
-            arrays = node.create_group("arrays")
-            for name, array in self.arrays.items():
+        if self._arrays:
+            arrays = node.create_group(_ARRAYS)
+            for name, array in self._arrays.items():
                 array.write(arrays, name, dataset_options)
 
-        for table in self.tables.values():
-            table.write(file, dataset_options)
+        for table in (self.micrographs, self.optics_groups):
+            if len(table):
+                table.write_into(file)
 
         file.create_dataset(
             "provenance",
@@ -411,37 +495,58 @@ class ParticleSet:
         )
 
     @classmethod
-    def read_from(cls, file: h5py.File) -> ParticleSet:
-        """Read the particle set of an open file; columns stay lazy."""
+    def read_from(
+        cls, file: h5py.File, problems: list[Problem] | None = None
+    ) -> ParticleSet:
+        """Read the particle set of an open file; columns stay lazy.
+
+        Problems in what is read (metadata, table records, column lengths) raise, or
+        with ``problems`` are recorded there. Rules about the whole set are not
+        checked; see :meth:`check`.
+        """
         if "particles" not in file:
             raise MissingGroupError(f"{file.filename} holds no particle set")
+        found: list[Problem] = [] if problems is None else problems
 
         node = file["particles"]
-
-        if read_attrs(node).get("kind") != "particle_set":
-            raise SchemaError(f"{node.name} is not a particle set")
-
+        id_ = Column.from_node(node["id"])
         groups = {
-            name: ColumnGroup.from_node(name, node[name], STANDARD_GROUPS.get(name))
+            name: ColumnGroup.from_node(name, node[name], found)
             for name in sorted(set(node) - _RESERVED, key=_group_order)
         }
         arrays = (
-            {name: Column.from_node(child) for name, child in node["arrays"].items()}
-            if "arrays" in node
+            {name: Column.from_node(child) for name, child in node[_ARRAYS].items()}
+            if _ARRAYS in node
             else {}
         )
-        tables = {
-            name: ColumnGroup.from_node(name, file[name], spec)
-            for name, spec in TABLES.items()
-            if name in file
+        columns = {
+            f"{name}/{c}": column
+            for name, group in groups.items()
+            for c, column in group.columns.items()
         }
-        provenance = (
-            Provenance.model_validate_json(file["provenance"].asstr()[()])
-            if "provenance" in file
-            else Provenance()
+        columns.update({f"{_ARRAYS}/{k}": v for k, v in arrays.items()})
+        found.extend(
+            Problem(f"{node.name}/{key}", f"has {len(c)} rows, expected {len(id_)}")
+            for key, c in columns.items()
+            if len(c) != len(id_)
         )
 
-        return cls(Column.from_node(node["id"]), groups, arrays, tables, provenance)
+        micrographs = MicrographTable.read_from(file, found)
+        optics_groups = OpticsGroupTable.read_from(file, found)
+        provenance = Provenance()
+        if "provenance" in file:
+            try:
+                provenance = Provenance.model_validate_json(
+                    file["provenance"].asstr()[()]
+                )
+            except ValueError as error:
+                found.append(Problem("/provenance", describe(error)))
+
+        if problems is None:
+            raise_problems(found)
+        return cls._assemble(
+            id_, groups, arrays, micrographs, optics_groups, provenance
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -449,29 +554,10 @@ class ParticleSet:
 # ---------------------------------------------------------------------------
 
 
-def _layout_problems(
-    groups: Mapping[str, Collection[str]],
-    arrays: Collection[str],
-    tables: Collection[str],
-) -> list[str]:
-    """Describe groups, tables and arrays that a particle set lacks.
-
-    Parameters
-    ----------
-    groups
-        Column names of each group present, by group name.
-    arrays, tables
-        Names of the arrays and root tables present.
-    """
-    known = [g for g in groups if g in STANDARD_GROUPS or is_extension_name(g)]
-    problems = missing_dependencies(known, tables)
-    if "image" in groups:
-        has_path, has_index = "path" in groups["image"], "index" in groups["image"]
-        if has_path != has_index:
-            problems.append("image needs both path and index, or neither")
-        elif not has_path and "image" not in arrays:
-            problems.append("image without path and index needs arrays['image']")
-    return problems
+def raise_problems(problems: list[Problem]) -> None:
+    """Raise :class:`SchemaError` listing every problem, if there are any."""
+    if problems:
+        raise SchemaError("; ".join(map(str, problems)))
 
 
 def _group_order(name: str) -> tuple[int, str]:
@@ -482,73 +568,20 @@ def _group_order(name: str) -> tuple[int, str]:
     )
 
 
-def _check_compatible(sets: Sequence[ParticleSet]) -> None:
+def _check_compatible(sets: tuple[ParticleSet, ...]) -> None:
     first = sets[0]
     for other in sets[1:]:
         if list(other.groups) != list(first.groups):
             raise SchemaError(
                 f"groups differ: {list(first.groups)} vs {list(other.groups)}"
             )
-        if set(other.arrays) != set(first.arrays) or set(other.tables) != set(
-            first.tables
-        ):
-            raise SchemaError("arrays or tables differ between particle sets")
-        pairs = [*zip(first.groups.values(), other.groups.values(), strict=True)]
-        pairs += [(first.tables[k], other.tables[k]) for k in first.tables]
-        for a, b in pairs:
+        if set(other.arrays) != set(first.arrays):
+            raise SchemaError("arrays differ between particle sets")
+        for a, b in zip(first.groups.values(), other.groups.values(), strict=True):
             if list(a.columns) != list(b.columns):
                 raise SchemaError(f"columns of {a.name!r} differ")
             if a.meta != b.meta:
                 raise SchemaError(f"metadata of {a.name!r} differ")
-
-
-Merged = tuple[ColumnGroup, list[npt.NDArray[np.intp]]]
-
-
-def _split_remap(
-    remap: list[int], tables: Sequence[ColumnGroup]
-) -> list[npt.NDArray[np.intp]]:
-    bounds = np.cumsum([0, *(t.n or 0 for t in tables)])
-    array = np.asarray(remap, dtype=np.intp)
-    return [array[a:b] for a, b in itertools.pairwise(bounds)]
-
-
-def _merge_micrographs(tables: Sequence[ColumnGroup]) -> Merged:
-    """Merge micrograph tables by identity; return the table and per-table remaps."""
-    merged: dict[str, MicrographRef] = {}
-    remap: list[int] = []
-    for ref in (r for t in tables for r in MicrographRef.from_table(t)):
-        kept = merged.setdefault(ref.name, ref)
-        if not kept.matches(ref):
-            raise SchemaError(f"micrographs named {ref.name!r} differ")
-        remap.append(list(merged).index(ref.name))
-    return MicrographRef.to_table(list(merged.values())), _split_remap(remap, tables)
-
-
-def _merge_rows(tables: Sequence[ColumnGroup]) -> Merged:
-    """Merge tables keeping one copy of identical rows; return per-table remaps."""
-    first = tables[0]
-    lists = [
-        to_list(concat_values([t.columns[c].values for t in tables]))
-        for c in first.columns
-    ]
-    seen: dict[tuple[Any, ...], int] = {}
-    keep: list[int] = []
-    remap: list[int] = []
-    for i, row in enumerate(zip(*lists, strict=True)):
-        if row not in seen:
-            seen[row] = len(keep)
-            keep.append(i)
-        remap.append(seen[row])
-
-    index = np.asarray(keep, dtype=np.intp)
-    columns = {
-        name: column.with_values(
-            concat_values([t.columns[name].values for t in tables]).take(index, axis=0)
-        )
-        for name, column in first.columns.items()
-    }
-    return dataclasses.replace(first, columns=columns), _split_remap(remap, tables)
 
 
 def _to_pandas(values: ColumnValues) -> Any:

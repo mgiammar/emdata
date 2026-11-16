@@ -11,7 +11,8 @@ import h5py
 
 from emdata.io import atomic_h5
 from emdata.maps import MicrographMaps, read_maps, write_maps
-from emdata.particles import ParticleSet
+from emdata.particles import ParticleSet, raise_problems
+from emdata.rules import maps_problems
 from emdata.spec import SpecVersion, read_root_attrs, write_root_attrs
 from emdata.validate import Report, validate
 
@@ -57,9 +58,19 @@ class EMFile:
         """The underlying h5py file."""
         return self._file
 
-    def particles(self) -> ParticleSet:
-        """Return the file's particle set, with lazily read columns."""
-        return ParticleSet.read_from(self._file)
+    def particles(self, *, check: bool = True) -> ParticleSet:
+        """Return the file's particle set, with lazily read columns.
+
+        Parameters
+        ----------
+        check : bool, default True
+            If True, check the particle set for problems and raise an exception if any
+            are found. If False, return the particle set even if it has problems.
+        """
+        particles = ParticleSet.read_from(self._file)
+        if check:
+            raise_problems(particles.check())
+        return particles
 
     def maps(self) -> dict[str, MicrographMaps]:
         """Return the file's micrograph maps by micrograph name; data stays lazy."""
@@ -92,7 +103,10 @@ def write_file(
     maps: Iterable[MicrographMaps] = (),
     dataset_options: Mapping[str, Any] | None = None,
 ) -> None:
-    """Write a particle set and any number of micrograph maps to one file atomically."""
+    """Check, then write a particle set and micrograph maps to one file atomically."""
+    maps = list(maps)
+    if particles is not None:
+        raise_problems([*particles.check(), *maps_problems(maps, particles)])
     with atomic_h5(path) as file:
         write_root_attrs(file)
         if particles is not None:

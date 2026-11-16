@@ -90,14 +90,16 @@ class ColumnSpec(_Frozen):
     nullable: bool = False
 
     def coerce(self, values: Any) -> ColumnValues:
-        """Check values against this column and cast them to its dtype.
+        """Check values against this column and return a copy cast to its dtype.
 
-        String columns also accept a :class:`~emdata.io.Categorical`; only nullable
+        String and categorical columns accept a :class:`~emdata.io.Categorical` or
+        strings; categorical columns always store a categorical. Only nullable
         columns accept a masked array.
         """
         where = f"column {self.name!r}"
+        text = self.dtype in (DType.STRING, DType.CATEGORICAL)
         if isinstance(values, Categorical):
-            if self.dtype is not DType.STRING:
+            if not text:
                 raise SchemaError(f"{where} is {self.dtype}, not categorical")
             return values
         masked = isinstance(values, np.ma.MaskedArray)
@@ -107,9 +109,11 @@ class ColumnSpec(_Frozen):
         if array.ndim != 1:
             raise SchemaError(f"{where} must be 1D, got shape {array.shape}")
 
-        if self.dtype is DType.STRING:
-            if array.dtype.kind not in "OUT":
+        if text:
+            if array.size and array.dtype.kind not in "OUT":
                 raise SchemaError(f"{where} must hold strings, got {array.dtype}")
+            if self.dtype is DType.CATEGORICAL:
+                return Categorical.from_values(array.astype(str))
             result: ColumnValues = array.astype(object)
             return result
         target = self.dtype.numpy
@@ -120,16 +124,15 @@ class ColumnSpec(_Frozen):
                 raise SchemaError(f"{where} has values outside the {self.dtype} range")
         elif not np.can_cast(array.dtype, target, "same_kind"):
             raise SchemaError(f"{where} must be {self.dtype}, got {array.dtype}")
-        result = array.astype(target, copy=False)
+        result = array.astype(target)
         return result
 
 
 class _ColumnContainer(_Frozen):
-    """Shared behavior of groups and tables: named, versioned column sets."""
+    """Shared behavior of groups and tables: named column sets."""
 
     name: str
     description: str = Field(min_length=1)
-    version: str = "0.1.0"
     columns: tuple[ColumnSpec, ...]
     meta: type[Metadata] | None = None
 
@@ -170,7 +173,6 @@ class GroupSpec(_ColumnContainer):
 
     name: str = Field(pattern=_NAME_RE.pattern)
     requires_groups: tuple[str, ...] = ()
-    requires_tables: tuple[str, ...] = ()
 
 
 class TableSpec(_ColumnContainer):

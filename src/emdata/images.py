@@ -7,7 +7,6 @@ are resolved against ``root`` (default: the working directory).
 
 from __future__ import annotations
 
-import dataclasses
 import math
 import os
 from pathlib import Path
@@ -17,11 +16,10 @@ import mrcfile
 import numpy as np
 import numpy.typing as npt
 
-from emdata.columns import ColumnGroup
 from emdata.errors import MissingGroupError, SchemaError
 from emdata.io import Rows, atomic_path, row_indices
 from emdata.metadata import Contrast, CtfApplied, ImageState, Normalization, Tristate
-from emdata.micrographs import MicrographRef
+from emdata.micrographs import MicrographRef, MicrographTable
 from emdata.particles import ParticleSet
 from emdata.provenance import Operation
 
@@ -88,9 +86,9 @@ def extract(
     Notes
     -----
     Each box is centered on the nearest pixel to the particle; the remainder is added to
-    ``shift`` so that ``position + shift`` is unchanged. Optics groups get the
-    micrograph pixel size and ``box_size``, and micrographs their shape. Boxes are
-    embedded as ``arrays/image``.
+    ``shift`` so that ``position + shift`` is unchanged. Boxes are embedded as
+    ``arrays/image``, with ``image/pixel_size`` the micrograph's (from its optics
+    group) and ``image/size`` the box size; micrographs get their shape.
 
     Parameters
     ----------
@@ -116,9 +114,12 @@ def extract(
     if box_size < 1:
         raise ValueError("box_size must be positive")
 
-    refs = MicrographRef.from_table(particles.table("micrographs"))
-    sources = np.asarray(particles.source["micrograph"])
-    pixel_sizes = np.array([r.pixel_size or math.nan for r in refs])[sources]
+    pixel_sizes = particles.micrograph_pixel_sizes()
+    if not np.isfinite(pixel_sizes).all():
+        raise SchemaError(
+            "extraction needs the pixel size of each micrograph's optics group"
+        )
+    names = particles.source["micrograph"].astype(str)
     position = {a: np.asarray(particles.position[a], dtype=np.float64) for a in "xy"}
     shift = {
         a: np.asarray(particles.shift[a], dtype=np.float64)
@@ -133,15 +134,10 @@ def extract(
     residual = {a: position[a] - box_center[a] for a in "xy"}
     moved = (residual["x"] != 0) | (residual["y"] != 0)
 
-    if np.any(moved & ~np.isfinite(pixel_sizes)):
-        raise SchemaError(
-            "extraction needs micrograph pixel sizes to keep subpixel positions; "
-            "add them to /micrographs"
-        )
-
-    images, refs, n_padded = _cut_boxes(
-        refs,
-        sources,
+    out = particles.copy()
+    images, n_padded = _cut_boxes(
+        out.micrographs,
+        names,
         box_center,
         box_size,
         root=root,
@@ -149,52 +145,31 @@ def extract(
         padding=padding,
         fill=fill,
     )
-
-    groups = dict(particles.groups)
-    tables = dict(particles.tables)
-    groups["position"] = _with_columns(
-        groups["position"], {"x": box_center["x"], "y": box_center["y"]}
-    )
+    out["position/x"], out["position/y"] = box_center["x"], box_center["y"]
     if particles.has("shift") or moved.any():
-        if not particles.has("optics"):
-            raise SchemaError(
-                "subpixel positions become a shift, which needs an optics group"
-            )
-        new_shift = {
+        out["shift"] = {
             a: np.where(moved, shift[a] + residual[a] * pixel_sizes, shift[a])
             for a in "xy"
         }
-        groups["shift"] = (
-            _with_columns(groups["shift"], new_shift)
-            if particles.has("shift")
-            else ColumnGroup.create("shift", new_shift)
-        )
-    if particles.has("optics"):
-        groups["optics"], tables["optics"] = _extracted_optics(
-            particles, pixel_sizes, box_size
-        )
-
-    groups["image"] = ColumnGroup.create("image", {}, image or RAW_MICROGRAPH)
-    tables["micrographs"] = MicrographRef.to_table(refs)
-    arrays = {k: v for k, v in particles.arrays.items() if k != "image"}
-    operation = Operation(
-        name="extract",
-        parameters={
-            "box_size": box_size,
-            "bounds": bounds,
-            "padding": padding,
-            "n_padded": n_padded,
-            "recenter": recenter,
-        },
+    out.set_group(
+        "image",
+        {"pixel_size": pixel_sizes, "size": np.full(particles.n, box_size)},
+        image or RAW_MICROGRAPH,
     )
-
-    return ParticleSet.create(
-        groups.values(),
-        ids=particles.ids,
-        arrays={**{k: v.values for k, v in arrays.items()}, "image": images},
-        tables=tables.values(),
-        provenance=particles.provenance.with_operation(operation),
+    out["arrays/image"] = images
+    out.provenance = out.provenance.with_operation(
+        Operation(
+            name="extract",
+            parameters={
+                "box_size": box_size,
+                "bounds": bounds,
+                "padding": padding,
+                "n_padded": n_padded,
+                "recenter": recenter,
+            },
+        )
     )
+    return out
 
 
 def write_stacks(
@@ -214,23 +189,20 @@ def write_stacks(
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
 
-    if particles.has("source"):
-        names = [
-            r.name for r in MicrographRef.from_table(particles.table("micrographs"))
-        ]
-        stacks = np.asarray(names, dtype=object)[particles.source["micrograph"]]
-    else:
-        stacks = np.full(particles.n, _STACK, dtype=object)
-
+    stacks = (
+        particles.source["micrograph"].astype(str)
+        if particles.has("source")
+        else np.full(particles.n, _STACK)
+    )
     pixel_sizes = (
-        np.asarray(particles.table("optics")["pixel_size"])[particles.optics["group"]]
-        if particles.has("optics")
+        particles.image["pixel_size"]
+        if "image/pixel_size" in particles
         else np.full(particles.n, math.nan)
     )
     paths = np.empty(particles.n, dtype=object)
     numbers = np.empty(particles.n, dtype=np.int64)
 
-    for stack in np.unique(stacks.astype(str)):
+    for stack in np.unique(stacks):
         here = np.flatnonzero(stacks == stack)
         path = directory / f"{stack}.mrcs"
         data = particles.images(here)
@@ -247,19 +219,13 @@ def write_stacks(
         paths[here] = str(path)
         numbers[here] = np.arange(len(here))
 
-    state = particles.image.meta if particles.has("image") else None
-    groups = dict(particles.groups)
-    groups["image"] = ColumnGroup.create(
-        "image", {"path": paths, "index": numbers}, state
+    out = particles.copy()
+    out["image/path"], out["image/index"] = paths, numbers
+    del out["arrays/image"]
+    out.provenance = out.provenance.with_operation(
+        Operation(name="write_stacks", parameters={"directory": str(directory)})
     )
-    operation = Operation(name="write_stacks", parameters={"directory": str(directory)})
-
-    return dataclasses.replace(
-        particles,
-        groups=groups,
-        arrays={k: v for k, v in particles.arrays.items() if k != "image"},
-        provenance=particles.provenance.with_operation(operation),
-    )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -290,8 +256,8 @@ def _assemble(
 
 
 def _cut_boxes(
-    refs: list[MicrographRef],
-    sources: npt.NDArray[Any],
+    micrographs: MicrographTable,
+    names: npt.NDArray[Any],
     box_center: dict[str, npt.NDArray[np.float64]],
     box_size: int,
     *,
@@ -299,20 +265,19 @@ def _cut_boxes(
     bounds: Bounds,
     padding: Padding,
     fill: float,
-) -> tuple[npt.NDArray[Any], list[MicrographRef], int]:
-    """Cut boxes from each micrograph; return them, filled-in refs and #padded."""
+) -> tuple[npt.NDArray[Any], int]:
+    """Cut boxes from each micrograph, recording its shape; return them and #padded."""
     top = box_center["y"].astype(np.int64) - box_size // 2
     left = box_center["x"].astype(np.int64) - box_size // 2
     blocks = []
     n_padded = 0
-    refs = list(refs)
 
-    for row in np.unique(sources):
-        ref = refs[row]
-        here = np.flatnonzero(sources == row)
+    for name in np.unique(names):
+        ref = micrographs[str(name)]
+        here = np.flatnonzero(names == name)
         data = _read_micrograph(ref, root)
         h, w = data.shape
-        refs[row] = ref.model_copy(update={"height": h, "width": w})
+        micrographs.update(ref.name, height=h, width=w)
         t, lft = top[here], left[here]
 
         before = (max(0, -int(np.min(t))), max(0, -int(np.min(lft))))
@@ -347,7 +312,7 @@ def _cut_boxes(
             boxes = boxes.astype(np.float32)
         blocks.append((here, boxes))
 
-    return _assemble(blocks, len(sources)), refs, n_padded
+    return _assemble(blocks, len(names)), n_padded
 
 
 def _read_micrograph(
@@ -368,40 +333,3 @@ def _read_micrograph(
             f"{ref.shape}"
         )
     return data[::-1] if ref.y_flipped else data
-
-
-def _with_columns(group: ColumnGroup, values: dict[str, Any]) -> ColumnGroup:
-    """Replace some columns' values, keeping their metadata."""
-    columns = dict(group.columns)
-    for name, value in values.items():
-        columns[name] = columns[name].with_values(np.asarray(value))
-    return dataclasses.replace(group, columns=columns)
-
-
-def _extracted_optics(
-    particles: ParticleSet, pixel_sizes: npt.NDArray[np.float64], box_size: int
-) -> tuple[ColumnGroup, ColumnGroup]:
-    """Optics of the boxes: each group split by micrograph pixel size."""
-    if not np.isfinite(pixel_sizes).all():
-        raise SchemaError(
-            "extraction needs micrograph pixel sizes to set the optics pixel size; "
-            "add them to /micrographs"
-        )
-
-    old = particles.table("optics")
-    groups = np.asarray(particles.optics["group"]).tolist()
-    keys = list(zip(groups, pixel_sizes.tolist(), strict=True))
-    unique = list(dict.fromkeys(keys))
-    lookup = {key: i for i, key in enumerate(unique)}
-    rows = np.asarray([k[0] for k in unique], dtype=np.intp)
-
-    columns: dict[str, Any] = {
-        name: column.values.take(rows, axis=0) for name, column in old.columns.items()
-    }
-    columns["pixel_size"] = np.asarray([k[1] for k in unique])
-    columns["image_size"] = np.full(len(unique), box_size, dtype=np.int64)
-    table = ColumnGroup.create("optics", columns, table=True)
-    group = _with_columns(
-        particles.optics, {"group": np.asarray([lookup[k] for k in keys])}
-    )
-    return group, table

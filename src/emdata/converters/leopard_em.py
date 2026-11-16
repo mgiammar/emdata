@@ -51,7 +51,7 @@ the above and regenerated on write. Every other column (``particle_id``, paths,
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, Literal
 
@@ -76,7 +76,7 @@ from emdata.metadata import (
     Tristate,
     ZScoreForm,
 )
-from emdata.micrographs import MicrographRef
+from emdata.micrographs import MicrographRef, OpticsGroup
 from emdata.particles import ParticleSet
 from emdata.provenance import Operation, Provenance, SourceFile
 from emdata.spec import package_version
@@ -135,6 +135,7 @@ _MAPPED: Final = {
     "astigmatism_angle",
     "phase_shift",
     "ctf_B_factor",
+    "refined_pixel_size",
 }
 # Leopard-EM's column order for refined stacks; other columns follow.
 _COLUMN_ORDER: Final = (
@@ -223,7 +224,7 @@ def read(
     path: str | os.PathLike[str],
     *,
     template_shape: tuple[int, int] | None = None,
-    micrographs: Iterable[MicrographRef] = (),
+    root: str | os.PathLike[str] | None = None,
 ) -> ParticleSet:
     """Read a Leopard-EM particle stack (CSV, or HDF5 by its ``.h5`` suffix).
 
@@ -235,8 +236,8 @@ def read(
         Template size ``(h, w)`` in pixels, to find particle centers. Defaults to
         the HDF5 stack's ``original_template_size``, else the header of the single
         ``template_path`` MRC file if it exists. Checked against ``pos_*_img``.
-    micrographs
-        Known micrographs, matched by name (file stem), to fill in their shape.
+    root
+        Directory that a relative ``template_path`` is relative to.
     """
     path = Path(path)
     config: dict[str, Any] = {}
@@ -250,10 +251,19 @@ def read(
             frame = frame.drop(columns=frame.columns[0])  # older versions' row index
 
     star = {c: _values(frame[c]) for c in frame.columns}
-    template = _template_shape(template_shape, config, star)
+    template = _template_shape(template_shape, config, star, root)
     config["original_template_size"] = list(template)
 
-    groups = [
+    provenance = Provenance(
+        producer="leopard_em",
+        producer_version=config.get("leopard_em_version"),
+        config=config,
+        sources=(SourceFile(path=str(path), role="leopard_em_particle_stack"),),
+    ).with_operation(Operation(name="leopard_em.read", parameters={"path": str(path)}))
+    particles = ParticleSet(len(frame), provenance=provenance)
+
+    _set_source(particles, star)
+    for group in (
         *_position_groups(star, template),
         _pose(star),
         ColumnGroup.create(
@@ -262,38 +272,25 @@ def read(
             _TEMPLATE_MATCH,
         ),
         _ctf(star),
-    ]
-    optics_rows, optics_table = _optics(star)
-    groups.append(ColumnGroup.create("optics", {"group": optics_rows}))
-    rows, micrograph_table = _micrographs(star, micrographs)
-    groups.append(ColumnGroup.create("source", {"micrograph": rows}))
-
-    arrays = {}
+    ):
+        particles.set_group(group.name, group)
+    if "refined_pixel_size" in star:
+        particles["optics/pixel_size"] = star["refined_pixel_size"]
 
     if images is not None:
-        groups.append(ColumnGroup.create("image", {}, _image_state(config)))
-        arrays["image"] = images
-        config["extracted_box_size"] = list(images.shape[1:])
-        _check_box_center(config["extracted_box_size"], template)
+        box = list(images.shape[1:])
+        config["extracted_box_size"] = box
+        _check_box_center(box, template)
+        if box[0] != box[1]:
+            raise SchemaError(f"boxes must be square, not {box}")
+        image = {"pixel_size": star["pixel_size"], "size": np.full(len(frame), box[0])}
+        particles.set_group("image", image, _image_state(config))
+        particles["arrays/image"] = images
 
     extension = {c: _compact(v) for c, v in star.items() if c not in _MAPPED}
-
     if extension:
-        groups.append(ColumnGroup.create("ext.leopard_em", extension))
-
-    provenance = Provenance(
-        producer="leopard_em",
-        producer_version=config.get("leopard_em_version"),
-        config=config,
-        sources=(SourceFile(path=str(path), role="leopard_em_particle_stack"),),
-    ).with_operation(Operation(name="leopard_em.read", parameters={"path": str(path)}))
-
-    return ParticleSet.create(
-        groups,
-        arrays=arrays,
-        tables=[optics_table, micrograph_table],
-        provenance=provenance,
-    )
+        particles["ext.leopard_em"] = extension
+    return particles
 
 
 def write(
@@ -314,7 +311,7 @@ def write(
         Template size ``(h, w)`` in pixels, to find particle centers. Defaults to the
         HDF5 stack's ``original_template_size`` if it exists.
     """
-    particles.require("source", "position", "ctf", "optics", "template_match")
+    particles.require("source", "position", "ctf", "template_match")
     path = Path(path)
     config: dict[str, Any] = dict(particles.provenance.config)
     recorded = config.get("original_template_size")
@@ -358,6 +355,7 @@ def write(
 def read_match_template(
     result: str | os.PathLike[str] | Mapping[str, str | os.PathLike[str]],
     micrograph: MicrographRef,
+    optics: OpticsGroup,
     template_shape: tuple[int, int],
 ) -> MicrographMaps:
     """Read a match-template result as micrograph maps on the valid grid.
@@ -369,9 +367,9 @@ def read_match_template(
         ``MatchTemplateResultMRC`` keyed by tensor name (``mip``, ``scaled_mip``,
         ``correlation_average``, ``correlation_variance``, ``orientation_phi``,
         ``orientation_theta``, ``orientation_psi``, ``relative_defocus``).
-    micrograph
-        The searched micrograph, with its shape and pixel size; result files do not
-        record it.
+    micrograph, optics
+        The searched micrograph, with its shape, and its optics group, with the
+        pixel size; result files record neither.
     template_shape
         Template size ``(h, w)`` in pixels.
     """
@@ -413,6 +411,7 @@ def read_match_template(
 
     return MicrographMaps(
         micrograph,
+        optics,
         {"match_template": FieldSet(grid, fields, producer="leopard_em")},
         scalars=scalars,
         provenance=provenance,
@@ -437,13 +436,14 @@ def _template_shape(
     given: tuple[int, int] | None,
     config: Mapping[str, Any],
     star: Mapping[str, npt.NDArray[Any]],
+    root: str | os.PathLike[str] | None,
 ) -> tuple[int, int]:
     shape = given or config.get("original_template_size")
 
     if shape is None and "template_path" in star:
-        paths = set(star["template_path"].tolist())
-        if len(paths) == 1 and Path(str(*paths)).is_file():
-            with mrcfile.open(str(*paths), header_only=True) as mrc:
+        paths = {Path(root or ".") / str(p) for p in star["template_path"].tolist()}
+        if len(paths) == 1 and (template := paths.pop()).is_file():
+            with mrcfile.open(template, header_only=True) as mrc:
                 shape = (int(mrc.header.ny), int(mrc.header.nx))
 
     if shape is None:
@@ -502,38 +502,30 @@ def _ctf(star: Mapping[str, npt.NDArray[Any]]) -> ColumnGroup:
     return ColumnGroup.create("ctf", columns)
 
 
-def _optics(
-    star: Mapping[str, npt.NDArray[Any]],
-) -> tuple[npt.NDArray[Any], ColumnGroup]:
-    """One optics group per distinct combination of the optics columns."""
+def _set_source(particles: ParticleSet, star: Mapping[str, npt.NDArray[Any]]) -> None:
+    """Micrographs by file stem, with one optics group per distinct combination."""
     values = np.column_stack([star[c] for c in _OPTICS.values()]).astype(np.float64)
     unique, rows = np.unique(values, axis=0, return_inverse=True)
-    table = {c: unique[:, i] for i, c in enumerate(_OPTICS)}
-    table["image_size"] = np.ma.masked_all(len(unique), dtype=np.int64)
-    return rows.ravel(), ColumnGroup.create("optics", table, table=True)
+    rows = rows.ravel()
+    names = [f"opticsGroup{i + 1}" for i in range(len(unique))]
+    for name, row in zip(names, unique, strict=True):
+        fields = dict(zip(_OPTICS, row.tolist(), strict=True))
+        particles.optics_groups.add(OpticsGroup(name=name, **fields))
 
-
-def _micrographs(
-    star: Mapping[str, npt.NDArray[Any]], known: Iterable[MicrographRef]
-) -> tuple[npt.NDArray[Any], ColumnGroup]:
-    by_name = {r.name: r for r in known}
-    paths, rows = np.unique(star["micrograph_path"].astype(str), return_inverse=True)
-    names = [PurePosixPath(p).stem for p in paths]
-
-    if len(set(names)) != len(names):
+    paths, mic_rows = np.unique(
+        star["micrograph_path"].astype(str), return_inverse=True
+    )
+    stems = [PurePosixPath(p).stem for p in paths]
+    if len(set(stems)) != len(stems):
         raise SchemaError("different micrograph paths share a file stem")
-
-    refs = []
-
-    for i, (name, path) in enumerate(zip(names, paths.tolist(), strict=True)):
-        sizes = set(star["pixel_size"][rows == i].tolist())
-        if len(sizes) != 1:
-            raise SchemaError(f"micrograph {name!r} has several pixel sizes {sizes}")
-        ref = by_name.get(name, MicrographRef(name=name))
-        update = {"path": ref.path or path, "pixel_size": ref.pixel_size or sizes.pop()}
-        refs.append(ref.model_copy(update=update))
-
-    return rows, MicrographRef.to_table(refs)
+    for i, (stem, path) in enumerate(zip(stems, paths.tolist(), strict=True)):
+        groups = set(rows[mic_rows == i].tolist())
+        if len(groups) != 1:
+            raise SchemaError(f"micrograph {stem!r} has several optics or pixel sizes")
+        particles.micrographs.add(
+            MicrographRef(name=stem, path=path, optics_group=names[groups.pop()])
+        )
+    particles["source/micrograph"] = np.asarray(stems, dtype=object)[mic_rows]
 
 
 def _image_state(config: Mapping[str, Any]) -> ImageState:
@@ -609,14 +601,9 @@ def _frame(particles: ParticleSet, template: tuple[int, int]) -> pd.DataFrame:
         particles.group("ext.leopard_em") if particles.has("ext.leopard_em") else None
     )
 
-    refs = MicrographRef.from_table(particles.table("micrographs"))
-    names = np.asarray([r.path or r.name for r in refs], dtype=object)
-    columns["micrograph_path"] = names[particles.source["micrograph"]]
-
-    optics = particles.table("optics")
-    rows = particles.optics["group"]
-    for column, leopard in _OPTICS.items():
-        columns[leopard] = optics[column][rows]
+    refs = [particles.micrographs[str(n)] for n in particles["source/micrograph"]]
+    columns["micrograph_path"] = np.asarray([r.path or r.name for r in refs])
+    columns.update(_optics_columns(particles, refs))
     pixel = columns["pixel_size"]
 
     detection = particles.template_match
@@ -665,6 +652,22 @@ def _frame(particles: ParticleSet, template: tuple[int, int]) -> pd.DataFrame:
     order: list[str] = [c for c in _COLUMN_ORDER if c in columns]
     order += [c for c in columns if c not in order]
     return pd.DataFrame({c: columns[c] for c in order})
+
+
+def _optics_columns(
+    particles: ParticleSet, refs: list[MicrographRef]
+) -> dict[str, Any]:
+    """Each particle's optics, from its micrograph's group and per-particle optics."""
+    columns: dict[str, Any] = {}
+    groups = [particles.optics_groups.get(r.optics_group) for r in refs]
+    for field, leopard in _OPTICS.items():
+        values = [None if g is None else getattr(g, field) for g in groups]
+        if any(v is None for v in values):
+            raise SchemaError(f"every micrograph's optics group needs its {field}")
+        columns[leopard] = np.asarray(values, dtype=np.float64)
+    if "optics/pixel_size" in particles:
+        columns["refined_pixel_size"] = particles["optics/pixel_size"]
+    return columns
 
 
 def _integral(values: npt.NDArray[Any]) -> npt.NDArray[Any]:

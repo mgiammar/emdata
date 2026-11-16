@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 
 from emdata import (
-    ColumnGroup,
     EMFile,
     Field,
     FieldMeta,
@@ -16,6 +15,7 @@ from emdata import (
     Grid,
     MicrographMaps,
     MicrographRef,
+    OpticsGroup,
     ParticleSet,
     write_file,
 )
@@ -26,54 +26,38 @@ from emdata.provenance import Provenance
 from emdata.validate import Report, Severity, validate
 
 MICS = [
-    MicrographRef(name=f"mic_{i}", height=64, width=80, pixel_size=1.06) for i in (7, 8)
+    MicrographRef(name=f"mic_{i}", optics_group="og1", height=64, width=80)
+    for i in (7, 8)
 ]
+OPTICS = OpticsGroup(
+    name="og1",
+    voltage=300.0,
+    spherical_aberration=2.7,
+    amplitude_contrast=0.07,
+    pixel_size=1.06,
+)
 SCORE = FieldMeta(score_kind=ScoreKind.Z_SCORE, higher_is_better=True)
 
 
 def particles() -> ParticleSet:
-    return ParticleSet.create(
-        [
-            ColumnGroup.create("source", {"micrograph": [0, 1, 0, 1, 1]}),
-            ColumnGroup.create(
-                "position", {"x": [10.0, 20, 30, 40, 50], "y": [1.0, 2, 3, 4, 5]}
-            ),
-            ColumnGroup.create(
-                "pose",
-                {"phi": [0.0, 10, 20, 30, 40], "theta": [90.0] * 5, "psi": [0.0] * 5},
-            ),
-            ColumnGroup.create(
-                "ctf",
-                {
-                    "defocus_u": [1e4] * 5,
-                    "defocus_v": [9e3] * 5,
-                    "astigmatism_angle": [45.0] * 5,
-                },
-            ),
-            ColumnGroup.create("optics", {"group": [0] * 5}),
-            ColumnGroup.create(
-                "pick",
-                {"score": [0.9, 0.8, 0.7, 0.6, 0.5]},
-                PickScore(score_kind=ScoreKind.NCC, higher_is_better=True),
-            ),
-            ColumnGroup.create("ext.leopard_em", {"zeta": [5, 4, 3, 2, 1]}),
-        ],
-        ids=[100, 101, 102, 103, 104],
-        tables=[
-            MicrographRef.to_table(MICS),
-            ColumnGroup.create(
-                "optics",
-                {
-                    "voltage": [300.0],
-                    "spherical_aberration": [2.7],
-                    "amplitude_contrast": [0.07],
-                    "pixel_size": [1.06],
-                    "image_size": np.ma.MaskedArray([256], mask=[True]),
-                },
-                table=True,
-            ),
-        ],
+    out = ParticleSet(
+        ids=[100, 101, 102, 103, 104], micrographs=MICS, optics_groups=[OPTICS]
     )
+    out["source/micrograph"] = ["mic_7", "mic_8", "mic_7", "mic_8", "mic_8"]
+    out["position"] = {"x": [10.0, 20, 30, 40, 50], "y": [1.0, 2, 3, 4, 5]}
+    out["pose"] = {"phi": [0.0, 10, 20, 30, 40], "theta": [90.0] * 5, "psi": [0.0] * 5}
+    out["ctf"] = {
+        "defocus_u": [1e4] * 5,
+        "defocus_v": [9e3] * 5,
+        "astigmatism_angle": [45.0] * 5,
+    }
+    out.set_group(
+        "pick",
+        {"score": [0.9, 0.8, 0.7, 0.6, 0.5]},
+        PickScore(score_kind=ScoreKind.NCC, higher_is_better=True),
+    )
+    out["ext.leopard_em/zeta"] = [5, 4, 3, 2, 1]
+    return out
 
 
 def maps(micrograph: MicrographRef = MICS[0]) -> MicrographMaps:
@@ -86,6 +70,7 @@ def maps(micrograph: MicrographRef = MICS[0]) -> MicrographMaps:
     )
     return MicrographMaps(
         micrograph,
+        OPTICS,
         {"match_template": dense, "kept": sparse},
         provenance=Provenance(producer="leopard_em"),
     )
@@ -234,21 +219,21 @@ def replace_column(
             id="unknown group",
         ),
         pytest.param(
-            lambda f: f.__delitem__("optics"),
-            "/particles",
-            "requires table '/optics'",
-            id="missing dependency",
+            lambda f: f.__delitem__("optics_groups"),
+            "/micrographs",
+            "optics group 'og1' of 'mic_7' is not defined",
+            id="missing optics group",
         ),
         pytest.param(
             lambda f: f["particles"].attrs.__setitem__("n", 3),
             "/particles",
-            "attribute n = 3 but id has 5 rows",
+            "attribute n disagrees with the 5 ids",
             id="wrong n",
         ),
         pytest.param(
             lambda f: f["particles/id"].__setitem__(1, 100),
             "/particles/id",
-            "duplicate ids: 1",
+            "1 duplicate ids",
             id="duplicate ids",
         ),
         pytest.param(
@@ -260,10 +245,18 @@ def replace_column(
             id="signed ids",
         ),
         pytest.param(
-            lambda f: f["particles/source/micrograph"].__setitem__(0, 2),
-            "/particles",
-            "source/micrograph must index rows of /micrographs (0..1)",
-            id="reference out of range",
+            lambda f: f["particles/source/micrograph/categories"].__setitem__(
+                0, "mic_9"
+            ),
+            "/particles/source/micrograph",
+            "micrographs ['mic_9'] are not in /micrographs",
+            id="unknown micrograph",
+        ),
+        pytest.param(
+            lambda f: f["optics_groups/voltage"].__setitem__(0, np.nan),
+            "/particles/ctf",
+            "have no optics group with voltage",
+            id="incomplete optics group",
         ),
         pytest.param(
             lambda f: f["provenance"].__setitem__((), "{not json"),
@@ -308,6 +301,13 @@ def test_duplicate_micrograph_names(path: Path) -> None:
     )
 
 
+def test_micrograph_records_are_checked(path: Path) -> None:
+    def mutate(f: h5py.File) -> None:
+        f["micrographs/height/values"][0] = -4
+
+    assert_reports(corrupted(path, mutate), "/micrographs", "height")
+
+
 # ---------------------------------------------------------------------------
 # Maps
 # ---------------------------------------------------------------------------
@@ -319,7 +319,7 @@ def test_duplicate_micrograph_names(path: Path) -> None:
         pytest.param(
             lambda f: f["maps/mic_7"].attrs.__setitem__("height", 128),
             "/maps/mic_7",
-            "disagrees with the /micrographs row",
+            "micrograph disagrees with /micrographs 'mic_7'",
             id="disagrees with table",
         ),
         pytest.param(
@@ -338,7 +338,7 @@ def test_duplicate_micrograph_names(path: Path) -> None:
             lambda f: f["maps/mic_7/fieldsets/match_template"].attrs.__setitem__(
                 "grid_shape", [10, 10]
             ),
-            "/maps/mic_7/fieldsets/match_template",
+            "/maps/mic_7",
             "expected (10, 10)",
             id="field shape",
         ),
@@ -350,7 +350,7 @@ def test_duplicate_micrograph_names(path: Path) -> None:
         ),
         pytest.param(
             lambda f: f["maps/mic_7/fieldsets/kept"].__delitem__("index"),
-            "/maps/mic_7/fieldsets/kept",
+            "/maps/mic_7",
             "support 'sparse' disagrees with index",
             id="sparse without index",
         ),
@@ -358,14 +358,14 @@ def test_duplicate_micrograph_names(path: Path) -> None:
             lambda f: f["maps/mic_7/fieldsets/kept/z_score"].attrs.__setitem__(
                 "role", "label"
             ),
-            "/maps/mic_7/fieldsets/kept",
+            "/maps/mic_7",
             "class_names",
             id="bad field metadata",
         ),
         pytest.param(
             lambda f: f["maps/mic_7"].__delitem__("provenance"),
             "/maps/mic_7",
-            "missing provenance",
+            "is missing ['provenance']",
             id="missing provenance",
         ),
     ],

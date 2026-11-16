@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from types import MappingProxyType
 
 from emdata.metadata import (
@@ -17,16 +17,14 @@ from emdata.schema._base import (
     GroupSpec,
     TableSpec,
     Unit,
-    is_extension_name,
 )
 
 __all__ = [
     "MICROGRAPHS",
-    "OPTICS",
+    "OPTICS_GROUPS",
     "PARTICLE_ID",
     "STANDARD_GROUPS",
     "TABLES",
-    "missing_dependencies",
 ]
 
 F64, I64 = DType.FLOAT64, DType.INT64
@@ -67,9 +65,9 @@ PARTICLE_ID = _col(
 _GROUPS = (
     GroupSpec(
         name="image",
-        description="Storage location to each particle image. Either path + index into "
-        "existing stacks, or an embedded array at arrays/image; the image state "
-        "describes the images in both cases.",
+        description="Each particle's stored image: path + index into existing stacks, "
+        "or an embedded array at arrays/image. The image state describes the images "
+        "in both cases.",
         columns=(
             _col(
                 "path",
@@ -85,6 +83,8 @@ _GROUPS = (
                 "Index of the image within the stack, 0-based.",
                 required=False,
             ),
+            _col("pixel_size", F64, Unit.ANGSTROM, "Pixel size of the stored image."),
+            _col("size", I64, Unit.PIXEL, "Edge of the stored square image."),
         ),
         meta=ImageState,
     ),
@@ -92,9 +92,13 @@ _GROUPS = (
         name="source",
         description="The micrograph each particle came from.",
         columns=(
-            _col("micrograph", I64, Unit.DIMENSIONLESS, "Row index into /micrographs."),
+            _col(
+                "micrograph",
+                DType.CATEGORICAL,
+                Unit.DIMENSIONLESS,
+                "Name of the particle's micrograph in /micrographs.",
+            ),
         ),
-        requires_tables=("micrographs",),
     ),
     GroupSpec(
         name="position",
@@ -115,12 +119,11 @@ _GROUPS = (
     GroupSpec(
         name="shift",
         description="Correction from the stored position to the true center: "
-        "center = position + shift. Needs optics for the pixel size.",
+        "center = position + shift.",
         columns=(
             _col("x", F64, Unit.ANGSTROM, "Shift along image x before rotation."),
             _col("y", F64, Unit.ANGSTROM, "Shift along image y before rotation."),
         ),
-        requires_groups=("optics",),
     ),
     GroupSpec(
         name="pose",
@@ -133,8 +136,8 @@ _GROUPS = (
     ),
     GroupSpec(
         name="ctf",
-        description="Current per-particle CTF estimate; microscope constants are "
-        "in /optics.",
+        description="Current per-particle CTF estimate; microscope constants come "
+        "from the micrograph's optics group.",
         columns=(
             _col(
                 "defocus_u", F64, Unit.ANGSTROM, "Defocus along the astigmatism angle."
@@ -167,13 +170,36 @@ _GROUPS = (
             ),
             _col("scale", F64, Unit.DIMENSIONLESS, "CTF scale factor.", required=False),
         ),
-        requires_groups=("optics",),
+        requires_groups=("source",),
     ),
     GroupSpec(
         name="optics",
-        description="The optics group of each particle.",
-        columns=(_col("group", I64, Unit.DIMENSIONLESS, "Row index into /optics."),),
-        requires_tables=("optics",),
+        description="Per-particle optics, e.g. from per-particle refinement; each "
+        "column replaces the value of the micrograph's optics group.",
+        columns=(
+            _col("voltage", F64, Unit.KILOVOLT, "Voltage.", required=False),
+            _col(
+                "spherical_aberration",
+                F64,
+                Unit.MILLIMETER,
+                "Spherical aberration coefficient.",
+                required=False,
+            ),
+            _col(
+                "amplitude_contrast",
+                F64,
+                Unit.FRACTION,
+                "Amplitude-contrast ratio.",
+                required=False,
+            ),
+            _col(
+                "pixel_size",
+                F64,
+                Unit.ANGSTROM,
+                "Calibrated pixel size of the particle's micrograph region.",
+                required=False,
+            ),
+        ),
     ),
     GroupSpec(
         name="split",
@@ -262,30 +288,30 @@ STANDARD_GROUPS: Mapping[str, GroupSpec] = MappingProxyType(
 # Root tables
 # ---------------------------------------------------------------------------
 
-OPTICS = TableSpec(
-    name="optics",
-    description="One row per optics group.",
+OPTICS_GROUPS = TableSpec(
+    name="optics_groups",
+    description="One row per optics group: the microscope and pixel size of its "
+    "micrographs.",
     columns=(
-        _col("voltage", F64, Unit.KILOVOLT, "Acceleration voltage."),
+        _col("name", DType.STRING, Unit.DIMENSIONLESS, "Unique name of the group."),
+        _col("voltage", F64, Unit.KILOVOLT, "Voltage; NaN if unknown."),
         _col(
             "spherical_aberration",
             F64,
             Unit.MILLIMETER,
-            "Spherical aberration coefficient.",
+            "Spherical aberration coefficient; NaN if unknown.",
         ),
-        _col("amplitude_contrast", F64, Unit.FRACTION, "Amplitude-contrast ratio."),
+        _col(
+            "amplitude_contrast",
+            F64,
+            Unit.FRACTION,
+            "Amplitude-contrast ratio; NaN if unknown.",
+        ),
         _col(
             "pixel_size",
             F64,
             Unit.ANGSTROM,
-            "Pixel size of the stored particle images.",
-        ),
-        _col(
-            "image_size",
-            I64,
-            Unit.PIXEL,
-            "Box size of the stored particle images; missing for picks.",
-            nullable=True,
+            "Pixel size of the group's micrographs; NaN if unknown.",
         ),
     ),
 )
@@ -298,7 +324,14 @@ MICROGRAPHS = TableSpec(
             "name",
             DType.STRING,
             Unit.DIMENSIONLESS,
-            "Micrograph identity, by the name_rule descriptor; unique in the table.",
+            "Micrograph identity (file stem); unique in the table.",
+        ),
+        _col(
+            "optics_group",
+            DType.STRING,
+            Unit.DIMENSIONLESS,
+            "Name of the micrograph's optics group in /optics_groups, if known.",
+            nullable=True,
         ),
         _col(
             "path",
@@ -310,16 +343,10 @@ MICROGRAPHS = TableSpec(
         _col("height", I64, Unit.PIXEL, "Number of rows, if known.", nullable=True),
         _col("width", I64, Unit.PIXEL, "Number of columns, if known.", nullable=True),
         _col(
-            "pixel_size",
-            F64,
-            Unit.ANGSTROM,
-            "Pixel size of the micrograph; NaN if unknown.",
-        ),
-        _col(
             "checksum",
             DType.STRING,
             Unit.DIMENSIONLESS,
-            "Checksum by the checksum_algorithm descriptor.",
+            "Checksum by the table's checksum_algorithm.",
             required=False,
             nullable=True,
         ),
@@ -335,52 +362,5 @@ MICROGRAPHS = TableSpec(
 )
 
 TABLES: Mapping[str, TableSpec] = MappingProxyType(
-    {OPTICS.name: OPTICS, MICROGRAPHS.name: MICROGRAPHS}
+    {MICROGRAPHS.name: MICROGRAPHS, OPTICS_GROUPS.name: OPTICS_GROUPS}
 )
-
-
-def missing_dependencies(
-    groups: Iterable[str], tables: Iterable[str] = ()
-) -> list[str]:
-    """Explain which dependencies of the present groups are absent.
-
-    Parameters
-    ----------
-    groups
-        Names of the groups present under ``/particles``. Extension groups are
-        allowed and have no dependencies.
-    tables
-        Names of the root tables present.
-
-    Returns
-    -------
-    list[str]
-        One message per missing dependency; empty when all are satisfied.
-
-    Raises
-    ------
-    KeyError
-        If a group name is neither standard nor a valid extension name.
-    """
-    present = set(groups)
-    present_tables = set(tables)
-    problems: list[str] = []
-    for name in sorted(present):
-        if is_extension_name(name):
-            continue
-        if name not in STANDARD_GROUPS:
-            raise KeyError(
-                f"{name!r} is neither a standard group nor 'ext.<namespace>'"
-            )
-        spec = STANDARD_GROUPS[name]
-        problems.extend(
-            f"group {name!r} requires group {needed!r}"
-            for needed in spec.requires_groups
-            if needed not in present
-        )
-        problems.extend(
-            f"group {name!r} requires table '/{needed}'"
-            for needed in spec.requires_tables
-            if needed not in present_tables
-        )
-    return problems

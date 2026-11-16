@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from emdata.columns import Column, ColumnGroup
+from emdata.errors import Problem
 from emdata.file import EMFile, write_file
 from emdata.images import extract, write_stacks
 from emdata.io import Categorical
 from emdata.maps import Field, FieldMeta, FieldRole, FieldSet, Grid, MicrographMaps
 from emdata.metadata import ImageState, MicrographsMeta, PickScore, TemplateMatchScore
-from emdata.micrographs import MicrographRef
+from emdata.micrographs import (
+    MicrographRef,
+    MicrographTable,
+    OpticsGroup,
+    OpticsGroupTable,
+)
 from emdata.particles import ParticleSet, StackShape
 from emdata.spec import SPEC_NAME, SPEC_VERSION, package_version
 
@@ -27,9 +33,13 @@ __all__ = [
     "ImageState",
     "MicrographMaps",
     "MicrographRef",
+    "MicrographTable",
     "MicrographsMeta",
+    "OpticsGroup",
+    "OpticsGroupTable",
     "ParticleSet",
     "PickScore",
+    "Problem",
     "StackShape",
     "TemplateMatchScore",
     "__version__",

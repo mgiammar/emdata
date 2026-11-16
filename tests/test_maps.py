@@ -16,6 +16,8 @@ from emdata import (
     Grid,
     MicrographMaps,
     MicrographRef,
+    MicrographTable,
+    OpticsGroup,
     StackShape,
     write_file,
 )
@@ -25,8 +27,9 @@ from emdata.provenance import Provenance
 from emdata.schema import MICROGRAPHS
 
 MIC = MicrographRef(
-    name="mic_0042", height=64, width=80, pixel_size=1.06, path="mic_0042.mrc"
+    name="mic_0042", optics_group="og1", height=64, width=80, path="mic_0042.mrc"
 )
+OPTICS = OpticsGroup(name="og1", voltage=300.0, pixel_size=1.06)
 TEMPLATE = (8, 8)
 SCORE = FieldMeta(
     score_kind=ScoreKind.Z_SCORE, higher_is_better=True, description="SNR"
@@ -44,6 +47,7 @@ def score_maps(
     psi = np.full(grid.shape, 30.0, dtype=np.float32)
     return MicrographMaps(
         micrograph,
+        OPTICS,
         {
             "match_template": FieldSet(
                 grid,
@@ -70,20 +74,29 @@ def test_ref_fields_match_micrographs_table() -> None:
     )
 
 
-def test_ref_table_round_trip() -> None:
+def test_ref_table_round_trip(tmp_path: Path) -> None:
     refs = [
         MIC,
         MIC.model_copy(update={"name": "mic_0043", "path": None, "y_flipped": True}),
+        MicrographRef(
+            name="mic_0044",
+            checksum="ab",
+            checksum_algorithm=ChecksumAlgorithm.SHA256,
+        ),
     ]
-    table = MicrographRef.to_table(refs)
-    assert table.meta == MicrographsMeta(checksum_algorithm=ChecksumAlgorithm.NONE)
-    assert MicrographRef.from_table(table) == refs
+    with h5py.File(tmp_path / "t.h5", "w") as f:
+        MicrographTable(refs).write_into(f)
+    with h5py.File(tmp_path / "t.h5", "r") as f:
+        assert list(MicrographTable.read_from(f)) == refs
+        assert MicrographsMeta.from_attrs(dict(f["micrographs"].attrs)) == (
+            MicrographsMeta(checksum_algorithm=ChecksumAlgorithm.SHA256)
+        )
 
 
 @pytest.mark.parametrize("name", ["a/b", ".", "..", ""])
 def test_ref_names_must_be_hdf5_group_names(name: str) -> None:
     with pytest.raises(pydantic.ValidationError):
-        MicrographRef(name=name, height=1, width=1, pixel_size=1.0)
+        MicrographRef(name=name, height=1, width=1)
 
 
 def test_ref_matching() -> None:
@@ -95,25 +108,23 @@ def test_ref_matching() -> None:
     assert not a.matches(a.model_copy(update={"height": 32}))
 
 
-def test_ref_shape_and_pixel_size_may_be_unknown() -> None:
+def test_ref_shape_may_be_unknown() -> None:
     unknown = MicrographRef(name="mic_0042")
-    assert not unknown.is_complete
     with pytest.raises(ValueError, match="unknown"):
         _ = unknown.shape
     assert unknown.matches(MIC)
     assert MIC.matches(unknown)
     assert not unknown.matches(MIC.model_copy(update={"y_flipped": True}))
-
-    other = MicrographRef(name="mic_0043")
-    assert MicrographRef.from_table(MicrographRef.to_table([other, MIC])) == [
-        other,
-        MIC,
-    ]
+    assert unknown.merged(MIC) == MIC
 
 
-def test_maps_need_a_complete_micrograph() -> None:
-    with pytest.raises(SchemaError, match="height, width and pixel size"):
-        MicrographMaps(MicrographRef(name="mic_0042"))
+def test_maps_need_shape_pixel_size_and_matching_optics() -> None:
+    with pytest.raises(SchemaError, match="height and width"):
+        MicrographMaps(MicrographRef(name="mic_0042", optics_group="og1"), OPTICS)
+    with pytest.raises(SchemaError, match="pixel size"):
+        MicrographMaps(MIC, OpticsGroup(name="og1"))
+    with pytest.raises(SchemaError, match="names optics group 'og1', not 'og2'"):
+        MicrographMaps(MIC, OPTICS.model_copy(update={"name": "og2"}))
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +218,7 @@ def test_maps_file_round_trip_without_particles(tmp_path: Path) -> None:
         fs = read.fieldsets["match_template"]
         assert isinstance(fs.fields["z_score"].data, h5py.Dataset)  # lazy
         assert read.micrograph == MIC
+        assert read.optics == OPTICS
         assert fs.grid == maps.fieldsets["match_template"].grid
         assert fs.producer == "leopard_em"
         assert list(fs.fields) == ["z_score", "psi"]
@@ -236,6 +248,9 @@ def test_many_entries_and_particles_in_one_file(tmp_path: Path) -> None:
     with EMFile.open(tmp_path / "all.h5") as f:
         assert sorted(f.maps()) == ["mic_0042", "mic_0043"]
         assert f.particles().n == 1
+    taller = MIC.model_copy(update={"height": 72})
+    with pytest.raises(SchemaError, match="disagrees with /micrographs 'mic_0042'"):
+        write_file(tmp_path / "bad.h5", particles=picks, maps=[score_maps({}, taller)])
 
 
 def test_rewrite_lazy_maps(tmp_path: Path) -> None:
@@ -256,6 +271,7 @@ def test_micrograph_image_can_be_stored_as_a_field(tmp_path: Path) -> None:
     image = np.random.default_rng(0).normal(size=MIC.shape).astype(np.float32)
     maps = MicrographMaps(
         MIC,
+        OPTICS,
         {"micrograph": FieldSet(Grid(shape=MIC.shape), {"image": Field(image)})},
     )
     maps.write(tmp_path / "m.h5")
@@ -270,7 +286,7 @@ def test_sparse_round_trip(tmp_path: Path) -> None:
         {"score": Field(np.array([5.0, 6.0]))},
         index=np.array([1, 11]),
     )
-    MicrographMaps(MIC, {"kept": fs}).write(tmp_path / "s.h5")
+    MicrographMaps(MIC, OPTICS, {"kept": fs}).write(tmp_path / "s.h5")
     with EMFile.open(tmp_path / "s.h5") as f:
         read = f.maps()["mic_0042"].fieldsets["kept"]
         assert read.support == "sparse"
@@ -304,7 +320,9 @@ def test_pick_peaks_on_the_valid_grid() -> None:
     assert picks.pick.meta == PickScore(
         score_kind=ScoreKind.Z_SCORE, higher_is_better=True
     )
-    assert MicrographRef.from_table(picks.table("micrographs")) == [MIC]
+    assert list(picks.micrographs) == [MIC]
+    assert list(picks.optics_groups) == [OPTICS]
+    assert picks.check() == []
     operation = picks.provenance.history[-1]
     assert operation.name == "maps.pick"
     assert operation.parameters["threshold"] == 7.0
@@ -316,7 +334,7 @@ def test_pick_lower_is_better_and_mask() -> None:
     fs = maps.fieldsets["match_template"]
     lower = FieldMeta(score_kind=ScoreKind.LOG_LIKELIHOOD_RATIO, higher_is_better=False)
     fs = FieldSet(fs.grid, {"llr": Field(fs.fields["z_score"].data, lower)})
-    maps = MicrographMaps(MIC, {"m": fs})
+    maps = MicrographMaps(MIC, OPTICS, {"m": fs})
     picks = maps.pick("m", "llr", threshold=-7.0, min_distance=3.0)
     np.testing.assert_array_equal(picks.pick["score"], [-12.0, -9.0])
     mask = np.zeros(fs.grid.shape, dtype=bool)
@@ -341,6 +359,6 @@ def test_picks_from_many_micrographs_concatenate() -> None:
     with pytest.raises(SchemaError, match="ids are not unique"):
         a.concat(b)
     merged = a.concat(b, renumber_ids=True)
-    assert merged.table("micrographs")["name"].tolist() == ["mic_0042", "mic_0043"]
-    assert merged.source["micrograph"].tolist() == [0, 1]
+    assert merged.micrographs.names == ["mic_0042", "mic_0043"]
+    assert merged.source["micrograph"].tolist() == ["mic_0042", "mic_0043"]
     assert merged.ids.tolist() == [0, 1]
