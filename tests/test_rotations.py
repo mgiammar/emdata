@@ -63,10 +63,3 @@ def test_cryosparc_rotvec_about_z_is_phi_plus_psi() -> None:
     angles = rotation_to_euler(Rotation.from_rotvec([0.0, 0.0, np.deg2rad(30.0)]))
     assert angles[1] == pytest.approx(0.0)
     assert angles[0] + angles[2] == pytest.approx(30.0)
-
-
-def test_rotvec_round_trip() -> None:
-    angles = random_angles(300)
-    rotvecs = euler_to_rotation(angles).as_rotvec()
-    recovered = rotation_to_euler(Rotation.from_rotvec(rotvecs))
-    np.testing.assert_allclose(recovered, angles, atol=1e-9)

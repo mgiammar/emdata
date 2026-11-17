@@ -54,11 +54,6 @@ class DType(StrEnum):
         """Whether values are integers."""
         return self in (DType.INT8, DType.INT32, DType.INT64, DType.UINT64)
 
-    @property
-    def is_float(self) -> bool:
-        """Whether values are floating point."""
-        return self in (DType.FLOAT32, DType.FLOAT64)
-
 
 class Unit(StrEnum):
     """Units written to a column's ``units`` attribute."""

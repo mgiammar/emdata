@@ -81,6 +81,12 @@ def test_round_trip(h5: h5py.File, encoding: Encoding) -> None:
 
 
 @pytest.mark.parametrize("encoding", list(Encoding))
+def test_row_selection_per_encoding(h5: h5py.File, encoding: Encoding) -> None:
+    values, rows = EXAMPLES[encoding], np.array([4, 0, 0, 2])
+    write_column(h5, "col", values)
+    assert_same(read_column(h5["col"], rows), take(values, rows))
+
+
 @pytest.mark.parametrize(
     "rows",
     [
@@ -92,8 +98,8 @@ def test_round_trip(h5: h5py.File, encoding: Encoding) -> None:
     ],
     ids=["slice", "unsorted-repeats", "negative", "mask", "empty"],
 )
-def test_row_selection(h5: h5py.File, encoding: Encoding, rows: Any) -> None:
-    values = EXAMPLES[encoding]
+def test_row_selection_kinds(h5: h5py.File, rows: Any) -> None:
+    values = EXAMPLES[Encoding.CATEGORICAL]  # codes plus categories: the hardest case
     write_column(h5, "col", values)
     assert_same(read_column(h5["col"], rows), take(values, rows))
 

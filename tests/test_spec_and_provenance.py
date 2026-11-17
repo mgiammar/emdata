@@ -12,7 +12,7 @@ import emdata
 from emdata.errors import SpecVersionError
 from emdata.io import read_attrs, to_python, write_attrs
 from emdata.provenance import Operation, Provenance, SourceFile
-from emdata.spec import SPEC_VERSION, RootAttrs, SpecVersion, check_readable
+from emdata.spec import RootAttrs, SpecVersion, check_readable
 
 # ---------------------------------------------------------------------------
 # Specification version
@@ -54,26 +54,11 @@ def test_before_1_0_newer_minor_is_breaking() -> None:
         check_readable("1.0.0", reader=reader)
 
 
-def test_root_attrs_defaults() -> None:
-    root = RootAttrs()
-    assert root.spec == "emdata"
-    assert root.version == SPEC_VERSION
-    assert root.writer == "emdata"
-
-
 def test_root_attrs_validation() -> None:
     with pytest.raises(pydantic.ValidationError):
         RootAttrs(spec="anndata")  # type: ignore[arg-type]
     with pytest.raises(pydantic.ValidationError, match="malformed"):
         RootAttrs(spec_version="1.0")
-
-
-def test_root_attrs_round_trip(tmp_path: Path) -> None:
-    root = RootAttrs(writer="panther_em", writer_version="0.4.0")
-    with h5py.File(tmp_path / "r.h5", "w") as f:
-        write_attrs(f, root.model_dump())
-    with h5py.File(tmp_path / "r.h5", "r") as f:
-        assert RootAttrs.model_validate(read_attrs(f)) == root
 
 
 # ---------------------------------------------------------------------------

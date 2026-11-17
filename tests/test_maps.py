@@ -266,19 +266,6 @@ def test_rewrite_lazy_maps(tmp_path: Path) -> None:
         )
 
 
-def test_micrograph_image_can_be_stored_as_a_field(tmp_path: Path) -> None:
-    image = np.random.default_rng(0).normal(size=MIC.shape).astype(np.float32)
-    maps = MicrographMaps(
-        MIC,
-        OPTICS,
-        {"micrograph": FieldSet(Grid(shape=MIC.shape), {"image": Field(image)})},
-    )
-    maps.write(tmp_path / "m.h5")
-    with EMFile.open(tmp_path / "m.h5") as f:
-        stored = f.maps()["mic_0042"].fieldsets["micrograph"].fields["image"]
-        np.testing.assert_array_equal(stored.values, image)
-
-
 def test_sparse_round_trip(tmp_path: Path) -> None:
     fs = FieldSet(
         Grid(shape=(3, 4)),

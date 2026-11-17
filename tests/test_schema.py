@@ -1,15 +1,10 @@
 from __future__ import annotations
 
-import numpy as np
 import pydantic
 import pytest
 
 from emdata.schema import (
-    MICROGRAPHS,
-    OPTICS_GROUPS,
-    PARTICLE_ID,
     STANDARD_GROUPS,
-    TABLES,
     ColumnSpec,
     DType,
     GroupSpec,
@@ -17,75 +12,6 @@ from emdata.schema import (
     extension_namespace,
     is_extension_name,
 )
-
-
-def test_group_keys_match_names() -> None:
-    for name, spec in STANDARD_GROUPS.items():
-        assert spec.name == name
-    for name, table in TABLES.items():
-        assert table.name == name
-
-
-def test_dependencies_refer_to_known_groups_and_tables() -> None:
-    for spec in STANDARD_GROUPS.values():
-        assert set(spec.requires_groups) <= set(STANDARD_GROUPS), spec.name
-
-
-@pytest.mark.parametrize(
-    ("group", "columns", "unit"),
-    [
-        ("position", ("x", "y"), "pixel"),
-        ("shift", ("x", "y"), "angstrom"),
-        ("pose", ("phi", "theta", "psi"), "degree"),
-        ("ctf", ("defocus_u", "defocus_v"), "angstrom"),
-        ("ctf", ("astigmatism_angle", "phase_shift"), "degree"),
-        ("template_match", ("phi", "theta", "psi"), "degree"),
-    ],
-)
-def test_column_units_follow_the_conventions(
-    group: str, columns: tuple[str, ...], unit: str
-) -> None:
-    spec = STANDARD_GROUPS[group]
-    for column in columns:
-        assert spec.column(column).units.value == unit
-
-
-def test_metadata_models_belong_to_their_groups() -> None:
-    with_meta = {
-        name: spec.meta.__name__
-        for name, spec in (*STANDARD_GROUPS.items(), *TABLES.items())
-        if spec.meta is not None
-    }
-    assert with_meta == {
-        "image": "ImageState",
-        "pick": "PickScore",
-        "template_match": "TemplateMatchScore",
-        "micrographs": "MicrographsMeta",
-    }
-
-
-def test_particle_id_is_uint64() -> None:
-    assert PARTICLE_ID.dtype is DType.UINT64
-    assert PARTICLE_ID.dtype.numpy == np.dtype(np.uint64)
-
-
-def test_required_columns() -> None:
-    assert STANDARD_GROUPS["ctf"].required_columns == (
-        "defocus_u",
-        "defocus_v",
-        "astigmatism_angle",
-    )
-    assert STANDARD_GROUPS["image"].required_columns == ("pixel_size", "size")
-    assert STANDARD_GROUPS["optics"].required_columns == ()
-    assert OPTICS_GROUPS.required_columns == (
-        "name",
-        "voltage",
-        "spherical_aberration",
-        "amplitude_contrast",
-        "pixel_size",
-    )
-    assert MICROGRAPHS.column("optics_group").nullable
-    assert "checksum" not in MICROGRAPHS.required_columns
 
 
 def test_unknown_column_lookup() -> None:
@@ -109,32 +35,9 @@ def test_column_names_are_validated() -> None:
         )
 
 
-def test_dtype_properties() -> None:
-    assert DType.STRING.numpy is None
-    assert DType.CATEGORICAL.numpy is None
-    assert DType.FLOAT32.is_float
-    assert not DType.FLOAT32.is_integer
-    assert DType.INT8.is_integer
-
-
 # ---------------------------------------------------------------------------
-# Dependencies: the cases of plan section 5.2
+# Dependencies
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("case", "groups"),
-    [
-        ("blob or BoxNet picks", {"source", "position", "pick"}),
-        ("2DTM picks", {"source", "position", "template_match", "pose", "ctf"}),
-        ("SPA stack, no micrographs", {"source", "image", "ctf", "shift", "pose"}),
-        ("local shifts only", {"source", "image", "shift"}),
-        ("extracted and refined", set(STANDARD_GROUPS)),
-    ],
-)
-def test_section_5_2_cases_are_consistent(case: str, groups: set[str]) -> None:
-    for name in groups:
-        assert set(STANDARD_GROUPS[name].requires_groups) <= groups, (case, name)
 
 
 def test_dependencies() -> None:

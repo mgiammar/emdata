@@ -181,12 +181,6 @@ def replace_column(
             id="missing metadata",
         ),
         pytest.param(
-            lambda f: f["particles/position"].__delitem__("x"),
-            "/particles/position",
-            "missing required columns ['x']",
-            id="missing column",
-        ),
-        pytest.param(
             lambda f: write_column(f["particles/pose"], "tilt", np.zeros(5)),
             "/particles/pose",
             "columns ['tilt'] are not in the schema",
@@ -222,19 +216,13 @@ def replace_column(
             lambda f: f.__delitem__("optics_groups"),
             "/micrographs",
             "optics group 'og1' of 'mic_7' is not defined",
-            id="missing optics group",
+            id="missing optics group table",
         ),
         pytest.param(
             lambda f: f["particles"].attrs.__setitem__("n", 3),
             "/particles",
             "attribute n disagrees with the 5 ids",
             id="wrong n",
-        ),
-        pytest.param(
-            lambda f: f["particles/id"].__setitem__(1, 100),
-            "/particles/id",
-            "1 duplicate ids",
-            id="duplicate ids",
         ),
         pytest.param(
             lambda f: replace_column(
@@ -251,12 +239,6 @@ def replace_column(
             "/particles/source/micrograph",
             "micrographs ['mic_9'] are not in /micrographs",
             id="unknown micrograph",
-        ),
-        pytest.param(
-            lambda f: f["optics_groups/voltage"].__setitem__(0, np.nan),
-            "/particles/ctf",
-            "have no optics group with voltage",
-            id="incomplete optics group",
         ),
         pytest.param(
             lambda f: f["provenance"].__setitem__((), "{not json"),

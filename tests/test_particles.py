@@ -518,14 +518,6 @@ def test_concat_rejects_conflicts(two_dtm: ParticleSet) -> None:
         two_dtm.concat(split_only)
 
 
-def test_concat_function(two_dtm: ParticleSet) -> None:
-    parts = [p for _, p in two_dtm.by_micrograph()]
-    merged = emdata.concat(parts)
-    assert sorted(merged.ids.tolist()) == two_dtm.ids.tolist()
-    with pytest.raises(ValueError, match="no particle sets"):
-        emdata.concat([])
-
-
 def test_concat_embedded_images(spa: ParticleSet) -> None:
     merged = spa.concat(spa.select([0]), renumber_ids=True)
     assert merged.arrays["image"].shape == (7, 8, 8)
@@ -534,6 +526,10 @@ def test_concat_embedded_images(spa: ParticleSet) -> None:
 def test_by_micrograph(two_dtm: ParticleSet) -> None:
     groups = {m: p.ids.tolist() for m, p in two_dtm.by_micrograph()}
     assert groups == {"mic_7": [100, 102], "mic_8": [101, 103, 104]}
+    merged = emdata.concat(p for _, p in two_dtm.by_micrograph())
+    assert sorted(merged.ids.tolist()) == two_dtm.ids.tolist()
+    with pytest.raises(ValueError, match="no particle sets"):
+        emdata.concat([])
 
 
 def test_pose_rotation(two_dtm: ParticleSet) -> None:

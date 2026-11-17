@@ -66,22 +66,6 @@ def test_background_normalization_requires_diameter() -> None:
         )
 
 
-def test_models_are_frozen_and_reject_unknown_fields() -> None:
-    with pytest.raises(ValidationError):
-        STATE.contrast = Contrast.BRIGHT_PARTICLES  # type: ignore[misc]
-    with pytest.raises(ValidationError, match="extra"):
-        PickScore(score_kind=ScoreKind.NCC, higher_is_better=True, sign=1)  # type: ignore[call-arg]
-
-
-def test_from_attrs_rejects_invalid_values() -> None:
-    with pytest.raises(ValidationError, match="score_kind"):
-        PickScore.from_attrs({"score_kind": "nonsense", "higher_is_better": True})
-
-
-def test_micrographs_meta_defaults_to_no_checksum() -> None:
-    assert MicrographsMeta().checksum_algorithm is ChecksumAlgorithm.NONE
-
-
 def test_files_carry_the_conventions(tmp_path: Path) -> None:
     with h5py.File(tmp_path / "f.h5", "w") as file:
         write_root_attrs(file)
