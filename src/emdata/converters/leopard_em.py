@@ -67,14 +67,12 @@ from emdata.io import Categorical, atomic_h5, atomic_path, read_attrs
 from emdata.maps import Field, FieldMeta, FieldSet, Grid, MicrographMaps
 from emdata.metadata import (
     Contrast,
-    CorrelationUnits,
     CtfApplied,
     ImageState,
     Normalization,
     ScoreKind,
     TemplateMatchScore,
     Tristate,
-    ZScoreForm,
 )
 from emdata.micrographs import MicrographRef, OpticsGroup
 from emdata.particles import ParticleSet
@@ -182,8 +180,6 @@ _COLUMN_ORDER: Final = (
 _TEMPLATE_MATCH: Final = TemplateMatchScore(
     score_kind=ScoreKind.MIP,
     higher_is_better=True,
-    z_score_form=ZScoreForm.PER_PIXEL,
-    correlation_units=CorrelationUnits.PRODUCER,
 )
 _FLAGS: Final = (
     "global_whitening_applied",

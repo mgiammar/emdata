@@ -15,13 +15,10 @@ from typing import Any, Self
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
 __all__ = [
-    "AngleUnits",
     "ChecksumAlgorithm",
     "Contrast",
-    "CorrelationUnits",
     "CtfApplied",
     "ImageState",
-    "Interpolation",
     "Metadata",
     "MicrographsMeta",
     "Normalization",
@@ -29,20 +26,12 @@ __all__ = [
     "ScoreKind",
     "TemplateMatchScore",
     "Tristate",
-    "ZScoreForm",
 ]
 
 
 # ---------------------------------------------------------------------------
 # Vocabulary
 # ---------------------------------------------------------------------------
-
-
-class AngleUnits(StrEnum):
-    """Units of an angle in a source program's files."""
-
-    DEGREE = "degree"
-    RADIAN = "radian"
 
 
 class Tristate(StrEnum):
@@ -91,34 +80,12 @@ class ScoreKind(StrEnum):
     OTHER = "other"
 
 
-class ZScoreForm(StrEnum):
-    """How a 2DTM z-score was formed."""
-
-    PER_PIXEL = "per_pixel"
-    GLOBAL = "global"
-
-
-class CorrelationUnits(StrEnum):
-    """Scale of correlation values."""
-
-    UNIT_NOISE = "unit_noise"
-    PRODUCER = "producer"
-
-
 class ChecksumAlgorithm(StrEnum):
     """How a micrograph's checksum identifies it beyond its path."""
 
     NONE = "none"
     SHA256 = "sha256"
     WARP_SHA1_NAME_FIRST_512KIB = "warp_sha1_name_first_512kib"
-
-
-class Interpolation(StrEnum):
-    """How values between grid nodes are obtained."""
-
-    NEAREST = "nearest"
-    LINEAR = "linear"
-    CUBIC_SPLINE = "cubic_spline"
 
 
 # ---------------------------------------------------------------------------
@@ -183,12 +150,7 @@ class PickScore(Metadata):
 
 
 class TemplateMatchScore(PickScore):
-    """What a 2D template-matching detection's statistics mean (``template_match``)."""
-
-    z_score_form: ZScoreForm = Field(description="How the z-score was formed.")
-    correlation_units: CorrelationUnits = Field(
-        description="Scale of the correlation values."
-    )
+    """What a 2D template-matching detection's score means (``template_match``)."""
 
 
 class MicrographsMeta(Metadata):

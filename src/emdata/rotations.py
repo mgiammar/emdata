@@ -8,22 +8,16 @@ A cryoSPARC pose is ``euler_to_rotation(angles).as_rotvec()`` in radians, curren
 
 from __future__ import annotations
 
-from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
 import numpy as np
 import numpy.typing as npt
-from pydantic import BaseModel, ConfigDict
 from scipy.spatial.transform import Rotation
-
-from emdata.metadata import AngleUnits
 
 if TYPE_CHECKING:
     from emdata.columns import ColumnGroup
 
 __all__ = [
-    "PoseFormat",
-    "PoseRepresentation",
     "euler_to_rotation",
     "pose_rotation",
     "rotation_to_euler",
@@ -48,39 +42,3 @@ def pose_rotation(pose: ColumnGroup) -> Rotation:
     return euler_to_rotation(
         np.stack([pose[c] for c in ("phi", "theta", "psi")], axis=-1)
     )
-
-
-class PoseRepresentation(StrEnum):
-    """How a source program stores a pose."""
-
-    EULER = "euler"
-    ROTATION_VECTOR = "rotation_vector"
-
-
-class PoseFormat(BaseModel):
-    """A source program's pose representation."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    representation: PoseRepresentation
-    units: AngleUnits
-
-    @property
-    def _degrees(self) -> bool:
-        return self.units is AngleUnits.DEGREE
-
-    def parse(self, values: npt.ArrayLike) -> npt.NDArray[np.float64]:
-        """Convert ``(..., 3)`` external values to canonical angles in degrees."""
-        array = np.asarray(values, dtype=np.float64)
-        if self.representation is PoseRepresentation.EULER:
-            # Copy degrees unchanged so round trips are exact.
-            return array.copy() if self._degrees else np.rad2deg(array)
-        return rotation_to_euler(Rotation.from_rotvec(array, degrees=self._degrees))
-
-    def write(self, angles: npt.ArrayLike) -> npt.NDArray[np.float64]:
-        """Convert ``(..., 3)`` canonical angles in degrees to external values."""
-        array = np.asarray(angles, dtype=np.float64)
-        if self.representation is PoseRepresentation.EULER:
-            return array.copy() if self._degrees else np.deg2rad(array)
-        rotvecs = euler_to_rotation(array).as_rotvec(degrees=self._degrees)
-        return np.asarray(rotvecs, dtype=np.float64)

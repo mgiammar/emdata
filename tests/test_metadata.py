@@ -12,13 +12,11 @@ from emdata.io import read_attrs, write_attrs
 from emdata.metadata import (
     ChecksumAlgorithm,
     Contrast,
-    CorrelationUnits,
     CtfApplied,
     Metadata,
     Normalization,
     ScoreKind,
     Tristate,
-    ZScoreForm,
 )
 from emdata.spec import CONVENTIONS, write_root_attrs
 
@@ -33,12 +31,7 @@ STATE = ImageState(
 EXAMPLES: list[Metadata] = [
     STATE,
     PickScore(score_kind=ScoreKind.NCC, higher_is_better=True),
-    TemplateMatchScore(
-        score_kind=ScoreKind.MIP,
-        higher_is_better=True,
-        z_score_form=ZScoreForm.PER_PIXEL,
-        correlation_units=CorrelationUnits.PRODUCER,
-    ),
+    TemplateMatchScore(score_kind=ScoreKind.MIP, higher_is_better=True),
     MicrographsMeta(checksum_algorithm=ChecksumAlgorithm.SHA256),
 ]
 

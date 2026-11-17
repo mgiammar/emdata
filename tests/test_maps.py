@@ -151,7 +151,6 @@ def test_binned_grid_lands_on_bin_centers() -> None:
 def test_grid_attrs_round_trip() -> None:
     grid = Grid(shape=(5, 6), scale=(8, 8), translation=(3.5, 3.5))
     assert Grid.from_attrs(grid.to_attrs()) == grid
-    assert grid.to_attrs()["interpolation"] == "nearest"
 
 
 @pytest.mark.parametrize(

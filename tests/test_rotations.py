@@ -2,22 +2,12 @@ from __future__ import annotations
 
 import numpy as np
 import numpy.typing as npt
-import pydantic
 import pytest
+from scipy.spatial.transform import Rotation
 
-from emdata.metadata import AngleUnits
-from emdata.rotations import (
-    PoseFormat,
-    PoseRepresentation,
-    euler_to_rotation,
-    rotation_to_euler,
-)
+from emdata.rotations import euler_to_rotation, rotation_to_euler
 
 RNG = np.random.default_rng(20261114)
-RELION = PoseFormat(representation=PoseRepresentation.EULER, units=AngleUnits.DEGREE)
-CRYOSPARC = PoseFormat(
-    representation=PoseRepresentation.ROTATION_VECTOR, units=AngleUnits.RADIAN
-)
 
 
 def random_angles(n: int) -> npt.NDArray[np.float64]:
@@ -69,32 +59,14 @@ def test_gimbal_lock_is_silent_and_equivalent(theta: float) -> None:
     assert euler_to_rotation(recovered).approx_equal(euler_to_rotation(angles))
 
 
-def test_euler_degrees_round_trip_exactly() -> None:
-    angles = random_angles(10)
-    np.testing.assert_array_equal(RELION.parse(angles), angles)
-    np.testing.assert_array_equal(RELION.write(angles), angles)
-
-
-def test_euler_radians() -> None:
-    fmt = PoseFormat(representation=PoseRepresentation.EULER, units=AngleUnits.RADIAN)
-    angles = random_angles(10)
-    np.testing.assert_allclose(fmt.parse(np.deg2rad(angles)), angles)
-    np.testing.assert_allclose(fmt.write(angles), np.deg2rad(angles))
-
-
 def test_cryosparc_rotvec_about_z_is_phi_plus_psi() -> None:
-    angles = CRYOSPARC.parse([0.0, 0.0, np.deg2rad(30.0)])
+    angles = rotation_to_euler(Rotation.from_rotvec([0.0, 0.0, np.deg2rad(30.0)]))
     assert angles[1] == pytest.approx(0.0)
     assert angles[0] + angles[2] == pytest.approx(30.0)
 
 
-@pytest.mark.parametrize("units", list(AngleUnits))
-def test_rotvec_round_trip(units: AngleUnits) -> None:
-    fmt = PoseFormat(representation=PoseRepresentation.ROTATION_VECTOR, units=units)
+def test_rotvec_round_trip() -> None:
     angles = random_angles(300)
-    np.testing.assert_allclose(fmt.parse(fmt.write(angles)), angles, atol=1e-9)
-
-
-def test_pose_format_is_frozen() -> None:
-    with pytest.raises(pydantic.ValidationError):
-        CRYOSPARC.units = AngleUnits.DEGREE  # type: ignore[misc]
+    rotvecs = euler_to_rotation(angles).as_rotvec()
+    recovered = rotation_to_euler(Rotation.from_rotvec(rotvecs))
+    np.testing.assert_allclose(recovered, angles, atol=1e-9)

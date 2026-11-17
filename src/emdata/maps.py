@@ -28,7 +28,7 @@ from scipy.spatial import cKDTree
 
 from emdata.errors import SchemaError
 from emdata.io import atomic_h5, read_attrs, write_attrs, write_column
-from emdata.metadata import Interpolation, PickScore, ScoreKind
+from emdata.metadata import PickScore, ScoreKind
 from emdata.micrographs import MicrographRef, OpticsGroup
 from emdata.particles import ParticleSet
 from emdata.provenance import Operation, Provenance
@@ -52,7 +52,6 @@ class Grid(BaseModel):
     shape: tuple[PositiveInt, PositiveInt]
     scale: tuple[PositiveFloat, PositiveFloat] = (1.0, 1.0)
     translation: tuple[float, float] = (0.0, 0.0)
-    interpolation: Interpolation = Interpolation.NEAREST
 
     @classmethod
     def valid_correlation(
@@ -89,7 +88,6 @@ class Grid(BaseModel):
             "grid_shape": list(self.shape),
             "grid_scale": list(self.scale),
             "grid_translation": list(self.translation),
-            "interpolation": self.interpolation.value,
         }
 
     @classmethod
@@ -99,7 +97,6 @@ class Grid(BaseModel):
             shape=attrs["grid_shape"],
             scale=attrs["grid_scale"],
             translation=attrs["grid_translation"],
-            interpolation=attrs["interpolation"],
         )
 
 

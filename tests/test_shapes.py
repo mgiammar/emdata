@@ -31,12 +31,7 @@ IMAGE = m.ImageState(
     dose_weighted=m.Tristate.TRUE,
 )
 NCC = m.PickScore(score_kind=m.ScoreKind.NCC, higher_is_better=True)
-TM = m.TemplateMatchScore(
-    score_kind=m.ScoreKind.SNR,
-    higher_is_better=True,
-    z_score_form=m.ZScoreForm.PER_PIXEL,
-    correlation_units=m.CorrelationUnits.UNIT_NOISE,
-)
+TM = m.TemplateMatchScore(score_kind=m.ScoreKind.SNR, higher_is_better=True)
 
 
 def on_micrographs(optics: OpticsGroup = OPTICS) -> ParticleSet:
