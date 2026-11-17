@@ -41,7 +41,7 @@ def relion_ctf(
     )
     u2 = x**2 + y**2
     deltaf = average + deviation * np.cos(2 * (np.arctan2(y, x) - np.deg2rad(angle)))
-    return -np.sin(k1 * deltaf * u2 + k2 * u2**2 - k5 - k3)
+    return np.asarray(-np.sin(k1 * deltaf * u2 + k2 * u2**2 - k5 - k3), np.float64)
 
 
 def test_defocus_u_lies_along_the_angle() -> None:
@@ -164,6 +164,7 @@ def test_pose_rotates_the_reference_into_the_particle(angles: list[float]) -> No
 
     weights = np.where(image > 0.2 * image.max(), image, 0)
     rows, columns = np.indices(image.shape) - center
-    found = [(weights * columns).sum(), (weights * rows).sum()] / weights.sum()
+    found = np.array([(weights * columns).sum(), (weights * rows).sum()])
+    found /= weights.sum()
     relion_matrix = Rotation.from_euler("ZYZ", angles, degrees=True).as_matrix().T
     np.testing.assert_allclose(found, (relion_matrix @ point)[:2], atol=0.1)

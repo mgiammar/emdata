@@ -92,7 +92,11 @@ plugins = ["pydantic.mypy"]
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["h5py", "h5py.*", "starfile", "starfile.*", "mrcfile", "mrcfile.*"]
+module = [
+    "h5py", "h5py.*", "starfile", "starfile.*", "mrcfile", "mrcfile.*",
+    # reference dependency group, imported only by tests/test_phase0.py
+    "torch_fourier_slice", "torch_fourier_slice.*",
+]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]

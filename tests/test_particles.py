@@ -556,22 +556,27 @@ def test_to_dataframe(two_dtm: ParticleSet) -> None:
 def test_from_dataframe_inverts_to_dataframe(two_dtm: ParticleSet) -> None:
     pytest.importorskip("pandas")
     two_dtm["ext.leopard_em/count"] = np.ma.MaskedArray(
-        [1, 2, 3, 4, 5], [0, 1, 0, 0, 0]
+        [1, 2, 3, 4, 5], mask=[False, True, False, False, False]
     )
-    two_dtm["ext.leopard_em/note"] = np.ma.MaskedArray(list("vwxyz"), [1, 0, 0, 0, 0])
+    two_dtm["ext.leopard_em/note"] = np.ma.MaskedArray(
+        list("vwxyz"), mask=[True, False, False, False, False]
+    )
+    two_dtm.set_group("pick", {"score": [0.1, 0.2, 0.3, 0.4, 0.5]}, BLOB)
     frame = two_dtm.to_dataframe()
     rebuilt = ParticleSet.from_dataframe(
         frame,
-        meta={"pose": two_dtm.pose.meta},
+        meta={"pick": BLOB},
         micrographs=two_dtm.micrographs.to_dataframe(),
         optics_groups=two_dtm.optics_groups,
     )
     assert rebuilt.to_dataframe().equals(frame)
     assert list(rebuilt.micrographs) == list(two_dtm.micrographs)
     assert list(rebuilt.optics_groups) == [OPTICS]
-    assert rebuilt.pose.meta == two_dtm.pose.meta
+    assert rebuilt.meta["pick"] == BLOB
     assert isinstance(rebuilt.source.columns["micrograph"].values, Categorical)
-    assert rebuilt.groups["ext.leopard_em"].columns["note"].values[0] is np.ma.masked
+    note = rebuilt.groups["ext.leopard_em"].columns["note"].values
+    assert isinstance(note, np.ma.MaskedArray)
+    assert note[0] is np.ma.masked
     assert rebuilt.check() == []
 
 
