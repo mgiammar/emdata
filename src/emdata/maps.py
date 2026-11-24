@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cached_property
 from typing import Any, Literal, Self
@@ -391,6 +391,34 @@ class MicrographMaps:
         raise KeyError(
             f"no fieldset of micrograph {self.micrograph.name!r} has {field_name!r}"
         )
+
+    def windowed(
+        self,
+        rows: npt.ArrayLike,
+        cols: npt.ArrayLike,
+        half_extent: tuple[int, int],
+        fieldsets: Iterable[str] | None = None,
+    ) -> MicrographMaps:
+        """Return the maps kept only in windows around grid points.
+
+        Windows are those of :func:`support_around`.
+
+        Parameters
+        ----------
+        rows, cols
+            Window centers, as grid indices of every kept fieldset.
+        half_extent
+            Window half size ``(h, w)``; windows are ``2 * half_extent + 1``.
+        fieldsets
+            The fieldsets to keep (default all); scalars, arrays and provenance are
+            kept as they are.
+        """
+        names = self.fieldsets if fieldsets is None else fieldsets
+        kept = {}
+        for name in names:
+            fs = self.fieldsets[name]
+            kept[name] = fs.restrict(support_around(fs.grid, rows, cols, half_extent))
+        return replace(self, fieldsets=kept)
 
     # ------------------------------------------------------------------
     # Picking

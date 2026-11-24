@@ -179,6 +179,27 @@ def test_restrict_sample_and_read_region(shuffle: bool) -> None:
     assert len(smaller.index) == 1
 
 
+def test_windowed_maps_keep_windows_of_chosen_fieldsets() -> None:
+    fields = result_fields({})
+    phi = FieldSet(GRID, {"phi": Field(fields["phi"], FieldMeta())})
+    maps = MicrographMaps(
+        MIC,
+        OPTICS,
+        {"template_match": phi, "ext.test": phi},
+        scalars={"total_projections": 3},
+    )
+    window = maps.windowed([10], [12], (1, 1), fieldsets=["template_match"])
+    assert list(window.fieldsets) == ["template_match"]
+    kept = window.fieldsets["template_match"]
+    assert kept.support == "sparse"
+    assert len(kept.index) == 9
+    np.testing.assert_array_equal(
+        kept.read_region("phi", slice(9, 12), slice(11, 14)), fields["phi"][9:12, 11:14]
+    )
+    assert window.scalars == maps.scalars
+    assert set(maps.windowed([0], [0], (0, 0)).fieldsets) == set(maps.fieldsets)
+
+
 def test_integer_fields_are_compressed_floats_not(tmp_path: Path) -> None:
     labels = Field(np.zeros(GRID.shape, np.int8), FieldMeta())
     floats = Field(np.zeros(GRID.shape, np.float32), FieldMeta())
