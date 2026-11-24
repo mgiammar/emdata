@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -250,6 +251,19 @@ class _Validator:
                 )
             for fs_name, fs in maps.fieldsets.items():
                 self.check_fieldset(f"{entry.name}/fieldsets/{fs_name}", fs)
+                if fs_name.startswith("ext.") and not _EXTENSION_NODE.match(fs_name):
+                    self.error(
+                        f"{entry.name}/fieldsets/{fs_name}",
+                        "extension fieldsets are named ext.<namespace>[.<suffix>]",
+                    )
+            for array_name in maps.arrays:
+                if array_name.startswith("ext.") and not _EXTENSION_NODE.match(
+                    array_name
+                ):
+                    self.error(
+                        f"{entry.name}/arrays/{array_name}",
+                        "extension arrays are named ext.<namespace>[.<suffix>]",
+                    )
             entries.append(maps)
         self.report(maps_problems(entries, particles))
 
@@ -261,6 +275,9 @@ class _Validator:
             # Rebuild with the index in memory, which checks its range.
             index = np.asarray(fs.index[()])
             self.attempt(path, FieldSet, fs.grid, fs.fields, index, fs.producer)
+
+
+_EXTENSION_NODE = re.compile(r"^ext\.[a-z][a-z0-9_]*(\.[A-Za-z0-9_]+)*$")
 
 
 def _column_problems(node: h5py.Group | h5py.Dataset, spec: ColumnSpec) -> list[str]:

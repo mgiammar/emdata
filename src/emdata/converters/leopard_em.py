@@ -4,9 +4,11 @@ Particle stacks are CSV files (optionally compressed) or HDF5 files
 (``ParticleStackHDF5``, format versions 1 and 2); :func:`read` and :func:`write` choose
 by file suffix. Match-template results (one HDF5 file, or eight MRC maps) become
 :class:`~emdata.maps.MicrographMaps` through :func:`read_match_template`.
+:func:`from_dataframe` and :func:`to_dataframe` map a Leopard-EM particle table in
+memory, for code that still works with one.
 
-Leopard-EM is expected to read and write emdata natively from v1.4 or v1.5; this
-module bridges files written by earlier versions.
+Leopard-EM reads and writes emdata natively from the emdata integration on; this
+module imports files written by earlier versions.
 
 Leopard-EM conventions, from its v1.3.1 source and its torch dependencies:
 
@@ -34,10 +36,11 @@ micrograph_path, pixel_size                 source/micrograph, ``/micrographs``
 pos_x, pos_y (template corner)              position/x, y (particle center)
 refined_pos_x, y                            shift/x, y = (refined - pos) * pixel_size
 refined_phi, theta, psi (else phi, ...)     pose/phi, theta, psi
-defocus_u, v + refined_relative_defocus     ctf/defocus_u, defocus_v
-(else relative_defocus); astigmatism_angle, astigmatism_angle, phase_shift,
-phase_shift, ctf_B_factor                   b_factor
-voltage, spherical_aberration,              optics/group, ``/optics``
+refined_relative_defocus                    ctf/defocus_offset
+(else relative_defocus)
+defocus_u, defocus_v, astigmatism_angle,    the micrograph's optics group (one per
+phase_shift, ctf_B_factor, voltage,         micrograph, named after it): reference
+spherical_aberration,                       CTF and microscope
 amplitude_contrast_ratio, pixel_size
 mip, scaled_mip, correlation_mean,          template_match/score, z_score, mean, std,
 correlation_variance, total_correlations,   n_correlations, phi, theta, psi,
@@ -46,9 +49,9 @@ image_stack (HDF5 stacks)                   arrays/image, image
 ==========================================  ========================================
 
 ``pos_*_img``, ``pos_*_img_angstrom`` and their ``refined_`` forms are derived from
-the above and regenerated on write. Every other column (``particle_id``, paths,
-``refined_mip``, Zernike coefficients, the micrograph's ``defocus_u`` and
-``defocus_v``, ...) is kept in ``ext.leopard_em``. The file attributes of HDF5 stacks
+the above and regenerated on write. ``refined_mip`` and ``refined_scaled_mip`` fill
+``template_refine``. Every other column (``particle_id``, paths, Zernike
+coefficients, ...) is kept in ``ext.leopard_em``. The file attributes of HDF5 stacks
 (box sizes, pre-processing flags, versions) are kept in the provenance ``config``.
 """
 
@@ -68,7 +71,7 @@ import pandas as pd
 from emdata.columns import Column, ColumnGroup
 from emdata.errors import SchemaError
 from emdata.io import Categorical, atomic_h5, atomic_path, read_attrs
-from emdata.maps import Field, FieldMeta, FieldSet, Grid, MicrographMaps
+from emdata.maps import Field, FieldSet, Grid, MicrographMaps
 from emdata.metadata import (
     Contrast,
     CtfApplied,
@@ -82,8 +85,16 @@ from emdata.micrographs import MicrographRef, OpticsGroup
 from emdata.particles import ParticleSet
 from emdata.provenance import Operation, Provenance, SourceFile
 from emdata.spec import package_version
+from emdata.template_match import FIELDSET, TEMPLATE_MATCH_FIELDS
 
-__all__ = ["read", "read_match_template", "write"]
+__all__ = [
+    "LEOPARD_TO_FIELD",
+    "from_dataframe",
+    "read",
+    "read_match_template",
+    "to_dataframe",
+    "write",
+]
 
 _HDF5_SUFFIXES: Final = (".h5", ".hdf5")
 _COMPRESSION: Final[dict[str, Literal["gzip", "bz2", "xz", "zstd"]]] = {
@@ -112,6 +123,16 @@ _OPTICS: Final = {
     "amplitude_contrast": "amplitude_contrast_ratio",
     "pixel_size": "pixel_size",
 }
+# The micrograph's reference CTF (optics group field: Leopard-EM column).
+_REFERENCE_CTF: Final = {
+    "defocus_u": "defocus_u",
+    "defocus_v": "defocus_v",
+    "astigmatism_angle": "astigmatism_angle",
+    "phase_shift": "phase_shift",
+    "b_factor": "ctf_B_factor",
+}
+# template_refine column: Leopard-EM column.
+_REFINED: Final = {"score": "refined_mip", "z_score": "refined_scaled_mip"}
 _ANGLES: Final = ("phi", "theta", "psi")
 # Derived position columns, regenerated on write.
 _DERIVED: Final = tuple(
@@ -120,10 +141,12 @@ _DERIVED: Final = tuple(
     for suffix in ("_img", "_img_angstrom")
     for axis in ("x", "y")
 )
-# Columns read into standard groups (the micrograph defocus stays in ext.leopard_em).
+# Columns read into standard groups and optics groups.
 _MAPPED: Final = {
     *_DETECTION.values(),
     *_OPTICS.values(),
+    *_REFERENCE_CTF.values(),
+    *_REFINED.values(),
     *_DERIVED,
     "micrograph_path",
     "pos_x",
@@ -134,9 +157,6 @@ _MAPPED: Final = {
     "refined_theta",
     "refined_psi",
     "refined_relative_defocus",
-    "astigmatism_angle",
-    "phase_shift",
-    "ctf_B_factor",
     "refined_pixel_size",
 }
 # Leopard-EM's column order for refined stacks; other columns follow.
@@ -194,25 +214,21 @@ _FLAGS: Final = (
 
 # Match-template result tensors: (field name, metadata).
 _TENSORS: Final = {
-    "mip": (
-        "score",
-        FieldMeta(score_kind=ScoreKind.MIP, higher_is_better=True),
-    ),
-    "scaled_mip": (
-        "z_score",
-        FieldMeta(score_kind=ScoreKind.Z_SCORE, higher_is_better=True),
-    ),
-    "correlation_average": ("mean", FieldMeta()),
-    "correlation_variance": (
-        "std",
-        FieldMeta(description="Standard deviation of the correlation."),
-    ),
-    "orientation_phi": ("phi", FieldMeta(units="degree")),
-    "orientation_theta": ("theta", FieldMeta(units="degree")),
-    "orientation_psi": ("psi", FieldMeta(units="degree")),
-    "relative_defocus": ("defocus_offset", FieldMeta(units="angstrom")),
+    tensor: (name, TEMPLATE_MATCH_FIELDS[name])
+    for tensor, name in (
+        ("mip", "score"),
+        ("scaled_mip", "z_score"),
+        ("correlation_average", "mean"),
+        ("correlation_variance", "std"),
+        ("orientation_phi", "phi"),
+        ("orientation_theta", "theta"),
+        ("orientation_psi", "psi"),
+        ("relative_defocus", "defocus_offset"),
+    )
 }
 _RESULT_ATTRS: Final = ("total_projections", "total_orientations", "total_defocus")
+LEOPARD_TO_FIELD: Final = {name: field for name, (field, _) in _TENSORS.items()}
+"""Leopard-EM result tensor name: emdata ``template_match`` field name."""
 
 
 # ---------------------------------------------------------------------------
@@ -246,13 +262,10 @@ def read(
     if path.suffix.lower() in _HDF5_SUFFIXES:
         frame, config, images = _read_stack_hdf5(path)
     else:
-        frame = pd.read_csv(path)
+        # round_trip: pandas' default float parser can be off by an ulp.
+        frame = pd.read_csv(path, float_precision="round_trip")
         if frame.columns[0].startswith("Unnamed: "):
             frame = frame.drop(columns=frame.columns[0])  # older versions' row index
-
-    star = {c: _values(frame[c]) for c in frame.columns}
-    template = _template_shape(template_shape, config, star, root)
-    config["original_template_size"] = list(template)
 
     provenance = Provenance(
         producer="leopard_em",
@@ -260,10 +273,50 @@ def read(
         config=config,
         sources=(SourceFile(path=str(path), role="leopard_em_particle_stack"),),
     ).with_operation(Operation(name="leopard_em.read", parameters={"path": str(path)}))
-    particles = ParticleSet(len(frame), provenance=provenance)
+    return from_dataframe(
+        frame,
+        template_shape=template_shape,
+        config=config,
+        images=images,
+        provenance=provenance,
+        root=root,
+    )
+
+
+def from_dataframe(
+    frame: pd.DataFrame,
+    *,
+    template_shape: tuple[int, int] | None = None,
+    config: Mapping[str, Any] | None = None,
+    images: npt.NDArray[Any] | None = None,
+    provenance: Provenance | None = None,
+    root: str | os.PathLike[str] | None = None,
+) -> ParticleSet:
+    """Build a particle set from a Leopard-EM particle table.
+
+    Parameters
+    ----------
+    frame
+        The table, with Leopard-EM's match-template columns at least.
+    template_shape
+        Template size ``(h, w)`` in pixels; see :func:`read`.
+    config
+        Stack attributes (box sizes, pre-processing flags), kept in the provenance.
+    images
+        ``(n, box, box)`` particle images, stored as ``arrays/image``.
+    provenance
+        Provenance of the set; its config is replaced by ``config``.
+    root
+        Directory that a relative ``template_path`` is relative to.
+    """
+    config = dict(config or {})
+    star = {c: _values(frame[c]) for c in frame.columns}
+    template = _template_shape(template_shape, config, star, root)
+    config["original_template_size"] = list(template)
+    particles = ParticleSet(len(frame))
 
     _set_source(particles, star)
-    for group in (
+    groups = [
         *_position_groups(star, template),
         _pose(star),
         ColumnGroup.create(
@@ -272,7 +325,16 @@ def read(
             _TEMPLATE_MATCH,
         ),
         _ctf(star),
+    ]
+    mapped = set(_MAPPED)
+    refined = {c: star[r] for c, r in _REFINED.items() if r in star}
+    if len(refined) == len(_REFINED) and not any(
+        np.isnan(np.asarray(v, dtype=float)).all() for v in refined.values()
     ):
+        groups.append(ColumnGroup.create("template_refine", refined, _TEMPLATE_MATCH))
+    else:  # unset refined scores stay in the extension
+        mapped -= set(_REFINED.values())
+    for group in groups:
         particles.set_group(group.name, group)
     if "refined_pixel_size" in star:
         particles["optics/pixel_size"] = star["refined_pixel_size"]
@@ -287,10 +349,41 @@ def read(
         particles.set_group("image", image, _image_state(config))
         particles["arrays/image"] = images
 
-    extension = {c: _compact(v) for c, v in star.items() if c not in _MAPPED}
+    extension = {c: _compact(v) for c, v in star.items() if c not in mapped}
     if extension:
         particles["ext.leopard_em"] = extension
+    particles.provenance = (provenance or Provenance(producer="leopard_em")).model_copy(
+        update={"config": config}
+    )
     return particles
+
+
+def to_dataframe(
+    particles: ParticleSet, *, template_shape: tuple[int, int] | None = None
+) -> pd.DataFrame:
+    """Build the Leopard-EM particle table of a set (the columns :func:`write` writes).
+
+    Parameters
+    ----------
+    particles
+        A set with ``source``, ``position``, ``ctf`` and ``template_match``.
+    template_shape
+        Template size ``(h, w)``; defaults to the recorded ``original_template_size``.
+    """
+    particles.require("source", "position", "ctf", "template_match")
+    return _frame(particles, _recorded_template(particles, template_shape))
+
+
+def _recorded_template(
+    particles: ParticleSet, template_shape: tuple[int, int] | None
+) -> tuple[int, int]:
+    recorded = particles.provenance.config.get("original_template_size")
+    if template_shape is None and recorded is not None:
+        h, w = np.asarray(recorded, dtype=np.int64).tolist()
+        template_shape = (h, w)
+    if template_shape is None:
+        raise SchemaError("pass template_shape: the set does not record it")
+    return template_shape
 
 
 def write(
@@ -311,19 +404,10 @@ def write(
         Template size ``(h, w)`` in pixels, to find particle centers. Defaults to the
         HDF5 stack's ``original_template_size`` if it exists.
     """
-    particles.require("source", "position", "ctf", "template_match")
     path = Path(path)
     config: dict[str, Any] = dict(particles.provenance.config)
-    recorded = config.get("original_template_size")
-
-    if template_shape is None and recorded is not None:
-        h, w = np.asarray(recorded, dtype=np.int64).tolist()
-        template_shape = (h, w)
-
-    if template_shape is None:
-        raise SchemaError("pass template_shape: the set does not record it")
-
-    frame = _frame(particles, template_shape)
+    template_shape = _recorded_template(particles, template_shape)
+    frame = to_dataframe(particles, template_shape=template_shape)
 
     if path.suffix.lower() not in _HDF5_SUFFIXES:
         with atomic_path(path) as temporary:
@@ -412,7 +496,7 @@ def read_match_template(
     return MicrographMaps(
         micrograph,
         optics,
-        {"match_template": FieldSet(grid, fields, producer="leopard_em")},
+        {FIELDSET: FieldSet(grid, fields, producer="leopard_em")},
         scalars=scalars,
         provenance=provenance,
     )
@@ -487,43 +571,37 @@ def _pose(star: Mapping[str, npt.NDArray[Any]]) -> ColumnGroup:
 
 
 def _ctf(star: Mapping[str, npt.NDArray[Any]]) -> ColumnGroup:
+    """Each particle's defocus offset from its micrograph's (refined, else detected)."""
     offset = star.get("refined_relative_defocus", star["relative_defocus"])
-    columns = {
-        "defocus_u": star["defocus_u"] + offset,
-        "defocus_v": star["defocus_v"] + offset,
-        "astigmatism_angle": star["astigmatism_angle"],
-    }
-    for column, leopard in (
-        ("phase_shift", "phase_shift"),
-        ("b_factor", "ctf_B_factor"),
-    ):
-        if leopard in star:
-            columns[column] = star[leopard]
-    return ColumnGroup.create("ctf", columns)
+    return ColumnGroup.create("ctf", {"defocus_offset": offset})
 
 
 def _set_source(particles: ParticleSet, star: Mapping[str, npt.NDArray[Any]]) -> None:
-    """Micrographs by file stem, with one optics group per distinct combination."""
-    values = np.column_stack([star[c] for c in _OPTICS.values()]).astype(np.float64)
-    unique, rows = np.unique(values, axis=0, return_inverse=True)
-    rows = rows.ravel()
-    names = [f"opticsGroup{i + 1}" for i in range(len(unique))]
-    for name, row in zip(names, unique, strict=True):
-        fields = dict(zip(_OPTICS, row.tolist(), strict=True))
-        particles.optics_groups.add(OpticsGroup(name=name, **fields))
-
+    """Micrographs by file stem, each with an optics group of its own CTF and optics."""
     paths, mic_rows = np.unique(
         star["micrograph_path"].astype(str), return_inverse=True
     )
+    mic_rows = mic_rows.ravel()
     stems = [PurePosixPath(p).stem for p in paths]
     if len(set(stems)) != len(stems):
         raise SchemaError("different micrograph paths share a file stem")
+    fields = {**_OPTICS, **_REFERENCE_CTF}
     for i, (stem, path) in enumerate(zip(stems, paths.tolist(), strict=True)):
-        groups = set(rows[mic_rows == i].tolist())
-        if len(groups) != 1:
-            raise SchemaError(f"micrograph {stem!r} has several optics or pixel sizes")
+        rows = mic_rows == i
+        values: dict[str, float] = {}
+        for field, column in fields.items():
+            if column not in star:
+                continue
+            distinct = np.unique(np.asarray(star[column][rows], dtype=np.float64))
+            if len(distinct) != 1:
+                raise SchemaError(
+                    f"micrograph {stem!r} has several values of {column}: "
+                    f"{distinct.tolist()[:5]}"
+                )
+            values[field] = float(distinct[0])
+        particles.optics_groups.add(OpticsGroup(name=stem, **values))
         particles.micrographs.add(
-            MicrographRef(name=stem, path=path, optics_group=names[groups.pop()])
+            MicrographRef(name=stem, path=path, optics_group=stem)
         )
     particles["source/micrograph"] = np.asarray(stems, dtype=object)[mic_rows]
 
@@ -615,20 +693,17 @@ def _frame(particles: ParticleSet, template: tuple[int, int]) -> pd.DataFrame:
         columns[f"pos_{axis}_img"] = columns[f"pos_{axis}"] + half[axis]
         columns[f"pos_{axis}_img_angstrom"] = columns[f"pos_{axis}_img"] * pixel
 
-    # The micrograph's CTF; ctf holds it plus each particle's offset.
-    ctf = particles.ctf
-    if extension is not None and {"defocus_u", "defocus_v"} <= set(extension.columns):
-        micrograph_u, micrograph_v = extension["defocus_u"], extension["defocus_v"]
-    else:
-        micrograph_u, micrograph_v = ctf["defocus_u"], ctf["defocus_v"]
-    columns["defocus_u"], columns["defocus_v"] = micrograph_u, micrograph_v
-    columns["astigmatism_angle"] = ctf["astigmatism_angle"]
-    for column, leopard in (
-        ("phase_shift", "phase_shift"),
-        ("b_factor", "ctf_B_factor"),
-    ):
-        if column in ctf:
-            columns[leopard] = ctf[column]
+    # The micrograph's CTF is the particle's absolute CTF less its defocus offset
+    # (its optics group's reference, with any per-particle astigmatism).
+    offset = np.asarray(particles.ctf["defocus_offset"], dtype=np.float64)
+    absolute = particles.absolute_ctf()
+    if np.isnan(absolute["astigmatism_angle"]).any():
+        raise SchemaError("Leopard-EM needs every particle's astigmatism angle")
+    columns["defocus_u"] = absolute["defocus_u"] - offset
+    columns["defocus_v"] = absolute["defocus_v"] - offset
+    columns["astigmatism_angle"] = absolute["astigmatism_angle"]
+    columns["phase_shift"] = absolute["phase_shift"]
+    columns["ctf_B_factor"] = absolute["b_factor"]
 
     if particles.has("shift"):
         shift = particles.shift
@@ -641,9 +716,13 @@ def _frame(particles: ParticleSet, template: tuple[int, int]) -> pd.DataFrame:
             )
         for angle in _ANGLES:
             columns[f"refined_{angle}"] = particles.pose[angle]
-        columns["refined_relative_defocus"] = ctf["defocus_u"] - micrograph_u
+        columns["refined_relative_defocus"] = offset
     elif "defocus_offset" not in detection:
-        columns["relative_defocus"] = ctf["defocus_u"] - micrograph_u
+        columns["relative_defocus"] = offset
+
+    if particles.has("template_refine"):
+        refined = particles.template_refine
+        columns.update({r: refined[c] for c, r in _REFINED.items()})
 
     if extension is not None:
         for column in extension.columns:

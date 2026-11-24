@@ -66,8 +66,8 @@ def two_dtm() -> ParticleSet:
         "psi": [0.0] * 5,
     }
     particles["ctf"] = {
-        "defocus_u": [1e4] * 5,
-        "defocus_v": [9e3] * 5,
+        "defocus_offset": [9e3] * 5,
+        "astigmatism_offset": [1e3] * 5,
         "astigmatism_angle": [45.0] * 5,
     }
     particles["ext.leopard_em"] = {
@@ -88,8 +88,7 @@ def spa() -> ParticleSet:
     particles.set_group("image", {"pixel_size": [1.06] * 6, "size": [8] * 6}, IMAGE)
     particles["arrays/image"] = RNG.normal(size=(6, 8, 8)).astype(np.float32)
     particles["ctf"] = {
-        "defocus_u": [1e4] * 6,
-        "defocus_v": [1e4] * 6,
+        "defocus_offset": [1e4] * 6,
         "astigmatism_angle": [0.0] * 6,
     }
     particles["shift"] = {"x": np.linspace(-1, 1, 6), "y": np.zeros(6)}

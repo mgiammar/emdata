@@ -219,6 +219,7 @@ class ParticleSet:
     class_ = _GroupAccessor("class")
     pick = _GroupAccessor("pick")
     template_match = _GroupAccessor("template_match")
+    template_refine = _GroupAccessor("template_refine")
 
     def __getitem__(self, key: str) -> Any:
         """Read by key.
@@ -378,6 +379,48 @@ class ParticleSet:
             return position * pixel_size + (0.0 if shift is None else shift)
 
         raise ValueError(f"units must be 'pixel' or 'angstrom', not {units!r}")
+
+    def absolute_ctf(self) -> dict[str, npt.NDArray[np.float64]]:
+        """Each particle's absolute CTF: its optics group's reference plus its offsets.
+
+        Returns
+        -------
+        dict
+            ``defocus_u``, ``defocus_v`` (Angstrom), ``astigmatism_angle``,
+            ``phase_shift`` (degrees), ``b_factor`` (Angstrom^2) and ``scale``. A
+            micrograph without a reference CTF contributes 0 defocus; an angle known
+            from neither the particle nor its group is NaN; phase shift and B-factor
+            default to 0 and scale to 1.
+        """
+        ctf = self.ctf
+        reference_u = np.nan_to_num(self._group_values("defocus_u"))
+        reference_v = np.nan_to_num(self._group_values("defocus_v"))
+        offset = np.asarray(ctf["defocus_offset"], dtype=np.float64)
+        astigmatism = (
+            np.asarray(ctf["astigmatism_offset"], dtype=np.float64)
+            if "astigmatism_offset" in ctf
+            else np.zeros(self.n)
+        )
+
+        def own_or_group(column: str, default: float) -> npt.NDArray[np.float64]:
+            values = self._group_values(column)
+            if column in ctf:
+                own = np.asarray(ctf[column], dtype=np.float64)
+                values = np.where(np.isnan(own), values, own)
+            return np.where(np.isnan(values), default, values)
+
+        return {
+            "defocus_u": reference_u + offset + astigmatism,
+            "defocus_v": reference_v + offset,
+            "astigmatism_angle": own_or_group("astigmatism_angle", np.nan),
+            "phase_shift": own_or_group("phase_shift", 0.0),
+            "b_factor": own_or_group("b_factor", 0.0),
+            "scale": (
+                np.asarray(ctf["scale"], dtype=np.float64)
+                if "scale" in ctf
+                else np.ones(self.n)
+            ),
+        }
 
     def _group_values(self, field: str) -> npt.NDArray[np.float64]:
         """Each particle's ``field`` from its micrograph's optics group, or NaN."""

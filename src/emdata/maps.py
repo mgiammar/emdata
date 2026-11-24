@@ -23,7 +23,7 @@ import numpy as np
 import numpy.typing as npt
 import pydantic
 from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
-from scipy.ndimage import maximum_filter
+from scipy.ndimage import binary_dilation, maximum_filter
 from scipy.spatial import cKDTree
 
 from emdata.errors import SchemaError
@@ -34,10 +34,25 @@ from emdata.particles import ParticleSet
 from emdata.provenance import Operation, Provenance
 from emdata.spec import write_root_attrs
 
-__all__ = ["Field", "FieldMeta", "FieldRole", "FieldSet", "Grid", "MicrographMaps"]
+__all__ = [
+    "Field",
+    "FieldMeta",
+    "FieldRole",
+    "FieldSet",
+    "Grid",
+    "MicrographMaps",
+    "support_around",
+    "support_from_mask",
+]
 
 _STR = h5py.string_dtype(encoding="utf-8")
 _OPTICS = "optics."  # prefix of the optics group's attributes on a maps entry
+# Default storage of integer arrays (labels, indices): they compress well, floats not.
+_INTEGER_OPTIONS: Mapping[str, Any] = {
+    "compression": "gzip",
+    "compression_opts": 1,
+    "shuffle": True,
+}
 
 
 class Grid(BaseModel):
@@ -206,6 +221,90 @@ class FieldSet:
         out.flat[np.asarray(self.index[()])] = f.values
         return out
 
+    def fill(self, name: str) -> Any:
+        """Value of field ``name`` where a sparse fieldset has no sample."""
+        f = self.fields[name]
+        if f.meta.fill is not None:
+            return f.meta.fill
+        if np.dtype(f.data.dtype).kind != "f":
+            raise SchemaError(f"sparse field {name!r} needs a fill value")
+        return math.nan
+
+    @cached_property
+    def _sorted_index(
+        self,
+    ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.intp] | None]:
+        assert self.index is not None
+        index = np.asarray(self.index[()], dtype=np.int64)
+        if index.size < 2 or bool(np.all(index[1:] > index[:-1])):
+            return index, None
+        order = np.argsort(index, kind="stable")
+        return index[order], order
+
+    def _locate(
+        self, flat: npt.NDArray[np.int64]
+    ) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.bool_]]:
+        """Positions in ``index`` of grid indices ``flat``, and which are present."""
+        index, order = self._sorted_index
+        if index.size == 0:
+            return np.zeros(flat.shape, np.intp), np.zeros(flat.shape, bool)
+        position = np.clip(np.searchsorted(index, flat), 0, index.size - 1)
+        found = index[position] == flat
+        if order is not None:
+            position = order[position]
+        return position, found
+
+    def sample(
+        self, name: str, rows: npt.ArrayLike, cols: npt.ArrayLike
+    ) -> npt.NDArray[Any]:
+        """Values of field ``name`` at grid indices ``(rows, cols)``.
+
+        Positions a sparse fieldset does not hold get the field's :meth:`fill`.
+        """
+        r = np.asarray(rows, dtype=np.int64)
+        c = np.asarray(cols, dtype=np.int64)
+        f = self.fields[name]
+        if self.index is None:
+            return np.asarray(f.values[r, c])
+        flat = np.ravel_multi_index((r, c), self.grid.shape)
+        position, found = self._locate(flat)
+        out = np.full(flat.shape, self.fill(name), dtype=f.data.dtype)
+        out[found] = f.values[position[found]]
+        return out
+
+    def read_region(self, name: str, rows: slice, cols: slice) -> npt.NDArray[Any]:
+        """Read a rectangle of field ``name``, lazily when dense.
+
+        Slices are clipped to the grid as numpy slicing is.
+        """
+        if self.index is None:
+            return self.fields[name].read(np.s_[rows, cols])
+        r = np.arange(*rows.indices(self.grid.shape[0]))
+        c = np.arange(*cols.indices(self.grid.shape[1]))
+        rr, cc = np.meshgrid(r, c, indexing="ij")
+        return self.sample(name, rr, cc)
+
+    def restrict(self, index: npt.ArrayLike) -> FieldSet:
+        """Keep only grid indices ``index`` (dense -> sparse, or a smaller support).
+
+        A sparse fieldset keeps the indices it holds of ``index``; the result's index
+        is sorted.
+        """
+        wanted = np.unique(np.asarray(index, dtype=np.int64))
+        if self.index is None:
+            values = {n: f.values.reshape(-1)[wanted] for n, f in self.fields.items()}
+            kept = wanted
+        else:
+            position, found = self._locate(wanted)
+            kept, position = wanted[found], position[found]
+            values = {n: f.values[position] for n, f in self.fields.items()}
+        return FieldSet(
+            self.grid,
+            {n: Field(v, self.fields[n].meta) for n, v in values.items()},
+            index=_index_array(kept, self.grid),
+            producer=self.producer,
+        )
+
     def write_into(
         self,
         parent: h5py.Group,
@@ -263,6 +362,8 @@ class MicrographMaps:
     fieldsets: Mapping[str, FieldSet] = field(default_factory=dict)
     scalars: Mapping[str, Any] = field(default_factory=dict)
     provenance: Provenance = field(default_factory=Provenance)
+    arrays: Mapping[str, npt.NDArray[Any] | h5py.Dataset] = field(default_factory=dict)
+    """Tables too large for scalars, e.g. the angles an INDEX field points into."""
 
     def __post_init__(self) -> None:
         name = self.micrograph.name
@@ -275,6 +376,21 @@ class MicrographMaps:
                 f"micrograph {name!r} names optics group "
                 f"{self.micrograph.optics_group!r}, not {self.optics.name!r}"
             )
+
+    def fieldset_of(self, field_name: str, among: Iterable[str] | None = None) -> str:
+        """Name of the first fieldset (of ``among``, default all) with a field.
+
+        Raises
+        ------
+        KeyError
+            If none holds it.
+        """
+        for name in self.fieldsets if among is None else among:
+            if name in self.fieldsets and field_name in self.fieldsets[name].fields:
+                return name
+        raise KeyError(
+            f"no fieldset of micrograph {self.micrograph.name!r} has {field_name!r}"
+        )
 
     # ------------------------------------------------------------------
     # Picking
@@ -393,6 +509,10 @@ class MicrographMaps:
         for name, fs in self.fieldsets.items():
             fs.write_into(fieldsets, name, dataset_options)
         write_attrs(entry.create_group("scalars"), self.scalars)
+        if self.arrays:
+            node = entry.create_group("arrays")
+            for name, data in self.arrays.items():
+                _write_array(node, name, data, dataset_options)
         entry.create_dataset(
             "provenance", data=self.provenance.model_dump_json(), dtype=_STR
         )
@@ -409,7 +529,8 @@ class MicrographMaps:
         }
         provenance = Provenance.model_validate_json(entry["provenance"].asstr()[()])
         scalars = read_attrs(entry["scalars"])
-        return cls(micrograph, optics, fieldsets, scalars, provenance)
+        arrays = dict(entry["arrays"].items()) if "arrays" in entry else {}
+        return cls(micrograph, optics, fieldsets, scalars, provenance, arrays)
 
 
 def read_maps(file: h5py.File) -> dict[str, MicrographMaps]:
@@ -439,10 +560,68 @@ def _write_array(
 ) -> None:
     if isinstance(data, h5py.Dataset) and not dataset_options:
         parent.copy(data, name)
-    else:
-        write_column(
-            parent, name, np.asarray(data[()]), dataset_options=dataset_options
-        )
+        return
+    array = np.asarray(data[()])
+    if dataset_options is None and array.dtype.kind in "biu" and array.size > 1:
+        dataset_options = _INTEGER_OPTIONS
+    write_column(parent, name, array, dataset_options=dataset_options)
+
+
+def _index_array(
+    flat: npt.NDArray[np.integer[Any]], grid: Grid
+) -> npt.NDArray[np.integer[Any]]:
+    """Flat grid indices in the narrowest integer type that holds the grid."""
+    size = grid.shape[0] * grid.shape[1]
+    if size <= np.iinfo(np.int32).max:
+        return flat.astype(np.int32)
+    return flat.astype(np.int64)
+
+
+def support_from_mask(
+    mask: npt.ArrayLike, *, dilate: int = 0, grid: Grid | None = None
+) -> npt.NDArray[np.integer[Any]]:
+    """Sorted flat grid indices where ``mask`` is true, grown by ``dilate`` pixels.
+
+    Parameters
+    ----------
+    mask
+        Boolean array of the grid's shape.
+    dilate
+        Grow the support by this many grid pixels in every direction (a square).
+    grid
+        The grid, to check the mask's shape; optional.
+    """
+    array = np.asarray(mask, dtype=bool)
+    if grid is not None and array.shape != grid.shape:
+        raise SchemaError(f"mask has shape {array.shape}, grid {grid.shape}")
+    if dilate > 0 and array.any():
+        array = binary_dilation(array, structure=np.ones((2 * dilate + 1,) * 2, bool))
+    shape = (max(array.shape[0], 1), max(array.shape[1], 1))
+    return _index_array(np.flatnonzero(array), Grid(shape=shape))
+
+
+def support_around(
+    grid: Grid,
+    rows: npt.ArrayLike,
+    cols: npt.ArrayLike,
+    half_extent: tuple[int, int],
+) -> npt.NDArray[np.integer[Any]]:
+    """Sorted flat grid indices of windows ``2 * half_extent + 1`` around points.
+
+    Windows are clipped to the grid; points are grid indices.
+    """
+    mask = np.zeros(grid.shape, dtype=bool)
+    (h, w), (height, width) = half_extent, grid.shape
+    for r, c in zip(
+        np.asarray(rows, dtype=np.int64).ravel().tolist(),
+        np.asarray(cols, dtype=np.int64).ravel().tolist(),
+        strict=True,
+    ):
+        mask[
+            max(r - h, 0) : min(r + h + 1, height),
+            max(c - w, 0) : min(c + w + 1, width),
+        ] = True
+    return _index_array(np.flatnonzero(mask), grid)
 
 
 def _read_micrograph(entry: h5py.Group) -> tuple[MicrographRef, OpticsGroup]:

@@ -20,7 +20,7 @@ from emdata.spec import RootAttrs, SpecVersion, check_readable
 
 
 def test_package_exports_versions() -> None:
-    assert emdata.SPEC_VERSION == (0, 1, 0)
+    assert emdata.SPEC_VERSION == (0, 2, 0)
     assert emdata.__version__ != "unknown"
 
 

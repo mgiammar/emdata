@@ -136,36 +136,45 @@ _GROUPS = (
     ),
     GroupSpec(
         name="ctf",
-        description="Current per-particle CTF estimate; microscope constants come "
-        "from the micrograph's optics group.",
+        description="Current per-particle CTF, as offsets from the reference CTF of "
+        "the micrograph's optics group: defocus_u = U + defocus_offset + "
+        "astigmatism_offset, defocus_v = V + defocus_offset. Without a reference "
+        "(U = V = 0) the offsets are absolute. Microscope constants come from the "
+        "optics group.",
         columns=(
             _col(
-                "defocus_u", F64, Unit.ANGSTROM, "Defocus along the astigmatism angle."
-            ),
-            _col(
-                "defocus_v",
+                "defocus_offset",
                 F64,
                 Unit.ANGSTROM,
-                "Defocus perpendicular to the astigmatism angle.",
+                "Mean-defocus offset, added to both U and V.",
+            ),
+            _col(
+                "astigmatism_offset",
+                F64,
+                Unit.ANGSTROM,
+                "Change of defocus_u - defocus_v, added to U only.",
+                required=False,
             ),
             _col(
                 "astigmatism_angle",
                 F64,
                 Unit.DEGREE,
-                "Angle of the defocus_u axis from +x toward +y.",
+                "Angle of the defocus_u axis from +x toward +y; replaces the optics "
+                "group's. NaN keeps the group's.",
+                required=False,
             ),
             _col(
                 "phase_shift",
                 F64,
                 Unit.DEGREE,
-                "Phase-plate phase shift.",
+                "Phase-plate phase shift; replaces the optics group's.",
                 required=False,
             ),
             _col(
                 "b_factor",
                 F64,
                 Unit.ANGSTROM_SQUARED,
-                "Envelope B-factor, exp(-B s^2 / 4).",
+                "Envelope B-factor, exp(-B s^2 / 4); replaces the optics group's.",
                 required=False,
             ),
             _col("scale", F64, Unit.DIMENSIONLESS, "CTF scale factor.", required=False),
@@ -277,6 +286,23 @@ _GROUPS = (
         ),
         meta=TemplateMatchScore,
     ),
+    GroupSpec(
+        name="template_refine",
+        description="Template-matching score at the current pose, shift and ctf (e.g. "
+        "after Leopard-EM refinement); template_match keeps the detection.",
+        columns=(
+            _col("score", F64, Unit.DIMENSIONLESS, "Score at the refined parameters."),
+            _col("z_score", F64, Unit.DIMENSIONLESS, "Refined score as a z-score."),
+            _col(
+                "n_correlations",
+                I64,
+                Unit.DIMENSIONLESS,
+                "Number of correlations of the refinement search.",
+                required=False,
+            ),
+        ),
+        meta=TemplateMatchScore,
+    ),
 )
 
 STANDARD_GROUPS: Mapping[str, GroupSpec] = MappingProxyType(
@@ -290,8 +316,8 @@ STANDARD_GROUPS: Mapping[str, GroupSpec] = MappingProxyType(
 
 OPTICS_GROUPS = TableSpec(
     name="optics_groups",
-    description="One row per optics group: the microscope and pixel size of its "
-    "micrographs.",
+    description="One row per optics group: the microscope, pixel size and optional "
+    "reference CTF of its micrographs.",
     columns=(
         _col("name", DType.STRING, Unit.DIMENSIONLESS, "Unique name of the group."),
         _col("voltage", F64, Unit.KILOVOLT, "Voltage; NaN if unknown."),
@@ -312,6 +338,41 @@ OPTICS_GROUPS = TableSpec(
             F64,
             Unit.ANGSTROM,
             "Pixel size of the group's micrographs; NaN if unknown.",
+        ),
+        _col(
+            "defocus_u",
+            F64,
+            Unit.ANGSTROM,
+            "Reference defocus along the astigmatism angle; NaN if none.",
+            required=False,
+        ),
+        _col(
+            "defocus_v",
+            F64,
+            Unit.ANGSTROM,
+            "Reference defocus across the astigmatism angle; NaN if none.",
+            required=False,
+        ),
+        _col(
+            "astigmatism_angle",
+            F64,
+            Unit.DEGREE,
+            "Reference astigmatism angle; NaN if none.",
+            required=False,
+        ),
+        _col(
+            "phase_shift",
+            F64,
+            Unit.DEGREE,
+            "Reference phase-plate phase shift; NaN if none.",
+            required=False,
+        ),
+        _col(
+            "b_factor",
+            F64,
+            Unit.ANGSTROM_SQUARED,
+            "Reference envelope B-factor; NaN if none.",
+            required=False,
         ),
     ),
 )

@@ -78,8 +78,8 @@ def in_stacks() -> ParticleSet:
 
 def ctf(particles: ParticleSet) -> None:
     particles["ctf"] = {
-        "defocus_u": [1.2e4] * N,
-        "defocus_v": [1.1e4] * N,
+        "defocus_offset": [1.1e4] * N,
+        "astigmatism_offset": [1e3] * N,
         "astigmatism_angle": [30.0] * N,
     }
 
@@ -141,6 +141,11 @@ def extracted_and_refined() -> ParticleSet:
     particles["optics/pixel_size"] = [1.01, np.nan, 0.99, np.nan]
     particles["split/half_set"] = [0, 1, 0, 1]
     particles["class/label"] = [0, 0, 1, 1]
+    particles.set_group(
+        "template_refine",
+        {"score": [9.5, 8, 7.2, 6], "z_score": [10.0, 8.6, 7.8, 6.4]},
+        TM,
+    )
     return particles
 
 

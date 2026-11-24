@@ -45,7 +45,8 @@ def tables(download: Download) -> dict[str, Path]:
 
 
 def original(path: Path) -> pd.DataFrame:
-    return pd.read_csv(path, index_col=0)  # these files carry a row-index column
+    # These files carry a row-index column; round_trip parses floats exactly.
+    return pd.read_csv(path, index_col=0, float_precision="round_trip")
 
 
 def assert_same_table(a: pd.DataFrame, b: pd.DataFrame) -> None:
@@ -82,12 +83,14 @@ def test_read_match_template_table(tables: dict[str, Path], tmp_path: Path) -> N
     # Template corner -> particle center; Leopard-EM's own pos_*_img agrees.
     np.testing.assert_array_equal(particles.position["x"], df["pos_x"] + 256)
     np.testing.assert_array_equal(particles.position["y"], df["pos_y_img"])
-    # Absolute per-particle defocus; the micrograph's stays in the extension.
+    # The micrograph's CTF is its optics group's reference; particles hold offsets.
     np.testing.assert_array_equal(
-        particles.ctf["defocus_u"], df["defocus_u"] + df["relative_defocus"]
+        particles.ctf["defocus_offset"], df["relative_defocus"]
     )
-    ext = particles.group("ext.leopard_em")
-    np.testing.assert_array_equal(ext["defocus_u"], df["defocus_u"])
+    np.testing.assert_array_equal(
+        particles.absolute_ctf()["defocus_u"], df["defocus_u"] + df["relative_defocus"]
+    )
+    assert "defocus_u" not in particles.group("ext.leopard_em")
     # Detection statistics; correlation_variance is a standard deviation.
     tm = particles.template_match
     np.testing.assert_array_equal(tm["score"], df["mip"])
@@ -99,10 +102,14 @@ def test_read_match_template_table(tables: dict[str, Path], tmp_path: Path) -> N
     assert (ref.name, ref.path, ref.optics_group) == (
         "xenon_131_000_0.0_DWS",
         "mgraphs/xenon_131_000_0.0_DWS.mrc",
-        "opticsGroup1",
+        "xenon_131_000_0.0_DWS",
     )
     (group,) = particles.optics_groups
     assert (group.voltage, group.pixel_size) == (300.0, 0.936)
+    assert (group.defocus_u, group.defocus_v) == (
+        df["defocus_u"].iloc[0],
+        df["defocus_v"].iloc[0],
+    )
     assert particles.check() == []
     assert particles.provenance.config["original_template_size"] == [512, 512]
 
@@ -122,7 +129,8 @@ def test_read_refined_table(tables: dict[str, Path]) -> None:
     np.testing.assert_array_equal(particles.pose["phi"], df["refined_phi"])
     np.testing.assert_array_equal(particles.template_match["phi"], df["phi"])
     np.testing.assert_array_equal(
-        particles.ctf["defocus_v"], df["defocus_v"] + df["refined_relative_defocus"]
+        particles.absolute_ctf()["defocus_v"],
+        df["defocus_v"] + df["refined_relative_defocus"],
     )
     assert "original_offset_phi" in particles.group("ext.leopard_em")
     # The refined pixel size is per particle.
@@ -135,7 +143,10 @@ def test_read_refined_table(tables: dict[str, Path]) -> None:
 def test_csv_round_trip(tables: dict[str, Path], tmp_path: Path, name: str) -> None:
     particles = leopard_em.read(tables[name], template_shape=TEMPLATE)
     leopard_em.write(particles, tmp_path / "out.csv")
-    assert_same_table(original(tables[name]), pd.read_csv(tmp_path / "out.csv"))
+    assert_same_table(
+        original(tables[name]),
+        pd.read_csv(tmp_path / "out.csv", float_precision="round_trip"),
+    )
 
 
 @pytest.mark.parametrize("name", list(TABLES))
@@ -155,7 +166,9 @@ def test_hdf5_round_trip(tables: dict[str, Path], tmp_path: Path, name: str) -> 
 
     back = leopard_em.read(tmp_path / "stack.h5")  # template size from the file
     leopard_em.write(back, tmp_path / "out.csv")
-    written = pd.read_csv(tmp_path / "out.csv").drop(columns="particle_id")
+    written = pd.read_csv(tmp_path / "out.csv", float_precision="round_trip").drop(
+        columns="particle_id"
+    )
     assert_same_table(original(tables[name]), written)
 
 
@@ -312,7 +325,7 @@ def result_hdf5(path: Path, shape: tuple[int, int] = VALID) -> None:
 def test_read_match_template_hdf5(tmp_path: Path) -> None:
     result_hdf5(tmp_path / "result.h5")
     maps = leopard_em.read_match_template(tmp_path / "result.h5", MIC, OPTICS, (8, 8))
-    fieldset = maps.fieldsets["match_template"]
+    fieldset = maps.fieldsets["template_match"]
     assert fieldset.grid.shape == VALID
     assert fieldset.grid.translation == (4.0, 4.0)
     assert set(fieldset.fields) == {
@@ -328,7 +341,7 @@ def test_read_match_template_hdf5(tmp_path: Path) -> None:
     assert maps.scalars["total_projections"] == 1000
     assert maps.provenance.producer_version == "1.3.1"
 
-    picks = maps.pick("match_template", "z_score", threshold=7.0, min_distance=10)
+    picks = maps.pick("template_match", "z_score", threshold=7.0, min_distance=10)
     assert (picks.position["y"][0], picks.position["x"][0]) == (24.0, 34.0)
 
     maps.write(tmp_path / "maps.h5")
@@ -342,7 +355,7 @@ def test_read_match_template_mrc(tmp_path: Path) -> None:
         with mrcfile.new(paths[name]) as mrc:
             mrc.set_data(data)
     maps = leopard_em.read_match_template(paths, MIC, OPTICS, (8, 8))
-    psi = maps.fieldsets["match_template"].fields["psi"].values
+    psi = maps.fieldsets["template_match"].fields["psi"].values
     assert psi[20, 30] == 45.0
     assert len(maps.provenance.sources) == 8
 
@@ -350,4 +363,4 @@ def test_read_match_template_mrc(tmp_path: Path) -> None:
 def test_uncropped_results_are_cropped(tmp_path: Path) -> None:
     result_hdf5(tmp_path / "result.h5", shape=MIC.shape)
     maps = leopard_em.read_match_template(tmp_path / "result.h5", MIC, OPTICS, (8, 8))
-    assert maps.fieldsets["match_template"].fields["score"].shape == VALID
+    assert maps.fieldsets["template_match"].fields["score"].shape == VALID

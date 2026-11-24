@@ -47,8 +47,8 @@ def particles() -> ParticleSet:
     out["position"] = {"x": [10.0, 20, 30, 40, 50], "y": [1.0, 2, 3, 4, 5]}
     out["pose"] = {"phi": [0.0, 10, 20, 30, 40], "theta": [90.0] * 5, "psi": [0.0] * 5}
     out["ctf"] = {
-        "defocus_u": [1e4] * 5,
-        "defocus_v": [9e3] * 5,
+        "defocus_offset": [9e3] * 5,
+        "astigmatism_offset": [1e3] * 5,
         "astigmatism_angle": [45.0] * 5,
     }
     out.set_group(

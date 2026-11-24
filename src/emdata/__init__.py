@@ -17,6 +17,7 @@ from emdata.micrographs import (
 )
 from emdata.particles import ParticleSet, StackShape, concat
 from emdata.spec import SPEC_NAME, SPEC_VERSION, package_version
+from emdata.template_match import SparseSpec, particles_from_maps
 
 __all__ = [
     "SPEC_NAME",
@@ -40,11 +41,13 @@ __all__ = [
     "ParticleSet",
     "PickScore",
     "Problem",
+    "SparseSpec",
     "StackShape",
     "TemplateMatchScore",
     "__version__",
     "concat",
     "extract",
+    "particles_from_maps",
     "read",
     "write_file",
     "write_stacks",

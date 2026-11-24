@@ -56,7 +56,7 @@ class SpecVersion(NamedTuple):
         return f"{self.major}.{self.minor}.{self.patch}"
 
 
-SPEC_VERSION = SpecVersion(0, 1, 0)
+SPEC_VERSION = SpecVersion(0, 2, 0)
 
 # What stored values mean, fixed by the specification version. Written to every file
 # as the root ``conventions`` attribute, so files explain themselves.
@@ -72,7 +72,16 @@ CONVENTIONS: Final = {
     "point r (x, y, z) projects to image (x, y) = (A r)[:2] from the box center.",
     "ctf": "Defocus in Angstrom, underfocus positive, as U and V; U lies along the "
     "astigmatism angle (degrees, from +x toward +y in array axes) and need not "
-    "exceed V; phase shift in degrees; B-factor envelope exp(-B s^2 / 4).",
+    "exceed V; phase shift in degrees; B-factor envelope exp(-B s^2 / 4). The optics "
+    "group may hold a reference CTF; a particle's ctf holds offsets from it: "
+    "U = U_ref + defocus_offset + astigmatism_offset, V = V_ref + defocus_offset "
+    "(U_ref = V_ref = 0 without a reference). The CTF's sign is "
+    "not stored.",
+    "template_match": "score, mean and std (fields and columns) are in unit-variance "
+    "correlation units: a correlation with noise alone has a per-position standard "
+    "deviation of about 1. z_score = (score - mean) / std. A producer that computes "
+    "correlations in other units divides by its scale before writing and records it "
+    "as a scalar of its maps (ext.<producer>.correlation_scale[s]).",
     "optics": "Voltage in kV, spherical aberration in mm, amplitude contrast as a "
     "fraction, pixel size in Angstrom.",
     "image": "Axes (row, column); the particle center is pixel N // 2 of a box of "

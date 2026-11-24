@@ -139,7 +139,11 @@ def test_read_relion5(relion5: Path) -> None:
     assert particles.image["path"].tolist() == [p for _, p in index_path]
     # Copied unchanged.
     np.testing.assert_array_equal(particles.pose["psi"], star["rlnAnglePsi"])
-    np.testing.assert_array_equal(particles.ctf["defocus_u"], star["rlnDefocusU"])
+    # Absolute CTF (no reference in RELION's optics groups), exact.
+    np.testing.assert_array_equal(
+        particles.absolute_ctf()["defocus_u"], star["rlnDefocusU"]
+    )
+    np.testing.assert_array_equal(particles.ctf["defocus_offset"], star["rlnDefocusV"])
     np.testing.assert_array_equal(particles.position["x"], star["rlnCoordinateX"])
     np.testing.assert_array_equal(
         particles.pick["score"], star["rlnAutopickFigureOfMerit"]
@@ -458,7 +462,7 @@ def test_read_coordinates_with_ctf(project: Path, tmp_path: Path) -> None:
     )
     micrographs = blocks(project / "micrographs_ctf.star")["micrographs"]
     row = micrographs[micrographs["rlnMicrographName"] == MICROGRAPH].iloc[0]
-    assert set(picks.ctf["defocus_u"]) == {row["rlnDefocusU"]}
+    assert set(picks.absolute_ctf()["defocus_u"]) == {row["rlnDefocusU"]}
     assert set(picks.ctf["astigmatism_angle"]) == {row["rlnDefocusAngle"]}
 
     (ref,) = picks.micrographs
@@ -514,7 +518,9 @@ def test_picks_with_ctf_as_a_particle_file(project: Path, tmp_path: Path) -> Non
     relion.write(picks, tmp_path / "picks.star")
     back = relion.read(tmp_path / "picks.star")
     np.testing.assert_array_equal(back.position["x"], picks.position["x"])
-    np.testing.assert_array_equal(back.ctf["defocus_v"], picks.ctf["defocus_v"])
+    np.testing.assert_array_equal(
+        back.absolute_ctf()["defocus_v"], picks.absolute_ctf()["defocus_v"]
+    )
 
 
 def test_micrograph_missing_from_ctf(project: Path) -> None:

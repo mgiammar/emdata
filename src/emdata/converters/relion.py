@@ -22,8 +22,9 @@ rlnMicrographName                         source/micrograph, ``/micrographs``
 rlnCoordinateX, Y                         position/x, y
 rlnAngleRot, Tilt, Psi                    pose/phi, theta, psi
 rlnOriginXAngst, YAngst                   shift/x, y (sign flipped)
-rlnDefocusU, V, Angle, rlnPhaseShift,     ctf/defocus_u, defocus_v,
-rlnCtfBfactor, rlnCtfScalefactor          astigmatism_angle, phase_shift, ...
+rlnDefocusU, V, Angle, rlnPhaseShift,     ctf/defocus_offset = V,
+rlnCtfBfactor, rlnCtfScalefactor          astigmatism_offset = U - V,
+                                          astigmatism_angle, phase_shift, ...
 rlnOpticsGroupName, rlnVoltage,           the micrograph's ``/optics_groups`` row
 rlnSphericalAberration,
 rlnAmplitudeContrast
@@ -36,6 +37,8 @@ rlnAutopickFigureOfMerit                  pick/score
 Particle files do not record the micrograph pixel size
 (``rlnMicrographOriginalPixelSize`` is the movie's, kept in ``ext.relion_optics``);
 pass the micrograph file to know it.
+RELION's optics groups have no reference CTF, so the ctf offsets read are absolute
+values; writing uses each particle's absolute CTF (:meth:`ParticleSet.absolute_ctf`).
 A particle set without micrograph names gets one name-only micrograph per image stack.
 """
 
@@ -97,6 +100,8 @@ _OPTICS: Final = {
     "spherical_aberration": "rlnSphericalAberration",
     "amplitude_contrast": "rlnAmplitudeContrast",
 }
+# Columns a group needs in the STAR file, where they differ from the group's own.
+_RELION_REQUIRED: Final = {"ctf": ("defocus_u", "defocus_v", "astigmatism_angle")}
 _IMAGE_OPTICS: Final = {"pixel_size": "rlnImagePixelSize", "size": "rlnImageSize"}
 _GROUP_NAME: Final = "rlnOpticsGroupName"
 # Columns of a coordinate file besides ext.relion.
@@ -463,7 +468,7 @@ def _set_standard(
     """Set each standard group whose columns are present and set; add them to used."""
     for name, mapping in _GROUPS.items():
         present = {c: star[r] for c, r in mapping.items() if r in star}
-        required = STANDARD_GROUPS[name].required_columns
+        required = _RELION_REQUIRED.get(name, STANDARD_GROUPS[name].required_columns)
         if not set(required) <= set(present) or (
             name == "position" and "rlnMicrographName" not in star
         ):
@@ -475,7 +480,20 @@ def _set_standard(
         if name in ("split", "class") and any(np.any(v < 0) for v in present.values()):
             continue
         used.update(mapping[c] for c in present)
+        if name == "ctf":
+            present = _ctf_offsets(present)
         particles.set_group(name, present, _PICK_SCORE if name == "pick" else None)
+
+
+def _ctf_offsets(absolute: dict[str, Any]) -> dict[str, Any]:
+    """RELION's absolute U and V as offsets from a zero reference.
+
+    ``U - V`` is exact for defoci within a factor of two of each other (Sterbenz), so
+    ``V + (U - V)`` gives back ``U`` bit for bit.
+    """
+    u = np.asarray(absolute.pop("defocus_u"), dtype=np.float64)
+    v = np.asarray(absolute.pop("defocus_v"), dtype=np.float64)
+    return {"defocus_offset": v, "astigmatism_offset": u - v, **absolute}
 
 
 def _set_extension(
@@ -596,6 +614,10 @@ def _particle_columns(particles: ParticleSet) -> dict[str, Any]:
             )
 
     for name, mapping in _GROUPS.items():
+        if name == "ctf":
+            if particles.has("ctf"):
+                columns.update(_ctf_columns(particles))
+            continue
         if particles.has(name):
             group = particles.group(name)
             values = {c: group[c] for c in mapping if c in group}
@@ -607,6 +629,25 @@ def _particle_columns(particles: ParticleSet) -> dict[str, Any]:
         extension = particles.group("ext.relion")
         columns.update({c: extension[c] for c in extension.columns})
 
+    return columns
+
+
+def _ctf_columns(particles: ParticleSet) -> dict[str, Any]:
+    """RELION's absolute CTF columns, from each particle's reference plus offsets."""
+    absolute = particles.absolute_ctf()
+    if np.isnan(absolute["astigmatism_angle"]).any():
+        raise SchemaError("RELION needs every particle's astigmatism angle")
+    ctf = particles.ctf
+    groups = list(particles.optics_groups)
+    columns = {
+        _GROUPS["ctf"][c]: absolute[c]
+        for c in ("defocus_u", "defocus_v", "astigmatism_angle")
+    }
+    for column in ("phase_shift", "b_factor"):
+        if column in ctf or any(getattr(g, column) is not None for g in groups):
+            columns[_GROUPS["ctf"][column]] = absolute[column]
+    if "scale" in ctf:
+        columns[_GROUPS["ctf"]["scale"]] = absolute["scale"]
     return columns
 
 

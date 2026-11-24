@@ -110,12 +110,37 @@ class MicrographRef(_Record):
 
 
 class OpticsGroup(_Record):
-    """One optics group: the microscope and pixel size of its micrographs."""
+    """One optics group: microscope, pixel size and reference CTF of its micrographs.
+
+    The reference CTF (``defocus_u`` ... ``b_factor``) is optional. Producers that
+    fit one CTF per micrograph (2DTM: Leopard-EM, Panther-EM) write one group per
+    micrograph with its CTF here, and particles store only offsets from it in their
+    ``ctf`` group. Without a reference, the particle offsets are absolute values
+    (the reference defocus is 0).
+    """
 
     voltage: PositiveFloat | None = None
     spherical_aberration: float | None = None
     amplitude_contrast: float | None = Field(default=None, ge=0, le=1)
     pixel_size: PositiveFloat | None = None
+    defocus_u: float | None = None
+    defocus_v: float | None = None
+    astigmatism_angle: float | None = None
+    phase_shift: float | None = None
+    b_factor: float | None = None
+
+    @model_validator(mode="after")
+    def _defocus_pair(self) -> Self:
+        if (self.defocus_u is None) != (self.defocus_v is None):
+            raise ValueError("defocus_u and defocus_v go together")
+        if self.defocus_u is not None and self.astigmatism_angle is None:
+            raise ValueError("a reference defocus needs its astigmatism_angle")
+        return self
+
+    @property
+    def has_reference_ctf(self) -> bool:
+        """Whether the group carries a reference defocus."""
+        return self.defocus_u is not None
 
 
 R = TypeVar("R", MicrographRef, OpticsGroup)

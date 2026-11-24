@@ -188,6 +188,14 @@ def _reference_problems(particles: ParticleSet) -> Iterable[Problem]:
             "optics group with voltage, spherical aberration and amplitude contrast",
         )
 
+    angles = particles.absolute_ctf()["astigmatism_angle"]
+    if np.isnan(angles).any():
+        yield Problem(
+            "/particles/ctf",
+            f"{int(np.isnan(angles).sum())} particles have no astigmatism_angle, "
+            "neither their own nor from their optics group's reference CTF",
+        )
+
 
 def _used_names(values: object) -> set[str]:
     if isinstance(values, Categorical):
