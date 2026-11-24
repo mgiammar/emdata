@@ -18,6 +18,10 @@ Leopard-EM conventions, from its v1.3.1 source and its torch dependencies:
   (torch-ctf 0.6.0's code; its docstring says otherwise). Leopard-EM <= 1.3.1 uses
   ``|defocus_u - defocus_v|``, so its CTF puts the larger defocus along the angle
   when ``defocus_u < defocus_v``; values are converted as written.
+- The CTF sign is not stored, only its parameters. torch-ctf >= 0.7 (teamtomo #173),
+  which Leopard-EM uses from the contrast-inversion change on, returns the CTF of
+  dark-particle images (``-amplitude_contrast`` at zero frequency), the negative of
+  RELION's ``getCTF``; the same parameters describe both.
 - ``correlation_variance`` holds a standard deviation, despite its name.
   TODO: Correct this in Leopard-EM v1.4 and later.
 

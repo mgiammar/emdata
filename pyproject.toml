@@ -43,7 +43,7 @@ dev = [
 reference = [
     "roma>=1.8.0",
     "torch>=2.15.0",
-    "torch-ctf==0.6.0",
+    "torch-ctf>=0.7.0",  # dark-particle CTF sign (teamtomo #173)
     "torch-fourier-slice==0.6.0",
 ]
 

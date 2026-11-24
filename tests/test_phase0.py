@@ -66,7 +66,14 @@ def test_defocus_u_need_not_exceed_v(angle: float) -> None:
 
 
 def torch_ctf(u: float, v: float, angle: float, *, signed: bool = False) -> Any:
-    """torch-ctf as Leopard-EM calls it (``abs`` astigmatism), or with its sign."""
+    """torch-ctf as Leopard-EM calls it (``abs`` astigmatism), or with its sign.
+
+    torch-ctf >= 0.7 (teamtomo #173) returns the CTF of dark-particle images: positive
+    potential times the CTF images dark at underfocus, so its value at zero frequency
+    is ``-q0``. RELION's ``getCTF`` has the opposite sign (``+q0`` at zero frequency,
+    for particles extracted with inverted, bright contrast), so ``torch_ctf ==
+    -relion_ctf`` below.
+    """
     pytest.importorskip("torch")
     calculate_ctf_2d = pytest.importorskip("torch_ctf").calculate_ctf_2d
     astigmatism = (u - v) / 2 if signed else abs(u - v) / 2
@@ -86,11 +93,19 @@ def torch_ctf(u: float, v: float, angle: float, *, signed: bool = False) -> Any:
     return ctf.numpy()
 
 
+def test_torch_ctf_is_dark_particle_sign() -> None:
+    # The source of truth is torch-ctf >= 0.7: -q0 at zero frequency, opposite RELION
+    ctf = torch_ctf(15000.0, 10000.0, 0.0)
+    np.testing.assert_allclose(ctf[0, 0], -OPTICS["q0"], atol=1e-6)
+    np.testing.assert_allclose(relion_ctf(15000.0, 10000.0, 0.0)[0, 0], OPTICS["q0"])
+
+
 @pytest.mark.parametrize("angle", [0.0, 30.0, 90.0, -120.0])
 def test_torch_ctf_matches_relion(angle: float) -> None:
     # torch-ctf documents angle 0 as "along y", but measures from +x like RELION.
+    # Same CTF up to the sign convention (see ``torch_ctf``).
     np.testing.assert_allclose(
-        torch_ctf(15000.0, 10000.0, angle),
+        -torch_ctf(15000.0, 10000.0, angle),
         relion_ctf(15000.0, 10000.0, angle),
         atol=5e-3,  # float32
     )
@@ -101,12 +116,13 @@ def test_leopard_em_puts_the_larger_defocus_along_the_angle() -> None:
     # u < v its CTF is RELION's with u and v swapped; (v, u, angle + 90) is the same
     # CTF as RELION's (u, v, angle).
     u, v, angle = 10000.0, 15000.0, 30.0
-    leopard = torch_ctf(u, v, angle)
+    # (negated: torch-ctf >= 0.7 has the opposite sign of RELION, see ``torch_ctf``)
+    leopard = -torch_ctf(u, v, angle)
     np.testing.assert_allclose(leopard, relion_ctf(v, u, angle), atol=5e-3)
     assert np.abs(leopard - relion_ctf(u, v, angle)).max() > 1
     assert np.isnan(torch_ctf(u, v, angle, signed=True)).all()
     np.testing.assert_allclose(
-        torch_ctf(v, u, angle + 90), relion_ctf(u, v, angle), atol=5e-3
+        -torch_ctf(v, u, angle + 90), relion_ctf(u, v, angle), atol=5e-3
     )
 
 
