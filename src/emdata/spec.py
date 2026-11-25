@@ -82,6 +82,11 @@ CONVENTIONS: Final = {
     "deviation of about 1. z_score = (score - mean) / std. A producer that computes "
     "correlations in other units divides by its scale before writing and records it "
     "as a scalar of its maps (ext.<producer>.correlation_scale[s]).",
+    "template_refine": "score is in template_match units. z_score = (score - mean) / "
+    "sigma_0, with mean the detection maps' mean at the refined position and sigma_0 "
+    "= 1 the standard deviation of a correlation with noise alone; it does not use "
+    "the detection maps' std, which at a particle includes the particle's own "
+    "correlations and so depends on the program and search that detected it.",
     "optics": "Voltage in kV, spherical aberration in mm, amplitude contrast as a "
     "fraction, pixel size in Angstrom.",
     "image": "Axes (row, column); the particle center is pixel N // 2 of a box of "
